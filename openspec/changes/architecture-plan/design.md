@@ -3,6 +3,7 @@
 Queue row: [KYU-001][tasks].
 Decisions: [2026-12-28-kyu-architecture.md][decisions].
 Ecosystem survey: [research.md][research].
+API and usage examples: [docs/api.md][api-doc].
 
 ## Context
 
@@ -250,6 +251,7 @@ First-party crates in that graph add zero `unsafe` and zero `build.rs` scripts u
 [tasks]: ../../../tasks.yaml
 [decisions]: ../../decisions/2026-12-28-kyu-architecture.md
 [research]: research.md
+[api-doc]: ../../../docs/api.md
 [cue-go]: https://pkg.go.dev/cuelang.org/go/cue
 [bok-config]: https://github.com/victor-software-house/bok/blob/v0.0.5/crates/macros/src/syntax/config.rs
 [ctl-core-repo]: https://github.com/victor-software-house/ctl-core

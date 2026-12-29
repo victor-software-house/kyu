@@ -3,6 +3,7 @@
 Queue row: [KYU-001][tasks].
 Decisions: [2026-12-28-kyu-architecture.md][decisions].
 Survey: [research.md][research].
+API examples: [docs/api.md][api-doc].
 
 ## Motivation
 
@@ -50,6 +51,7 @@ Excluded `codegen/` crates stay first-class.
 [tasks]: ../../../tasks.yaml
 [decisions]: ../../decisions/2026-12-28-kyu-architecture.md
 [research]: research.md
+[api-doc]: ../../../docs/api.md
 [kyu-repo]: https://github.com/victor-software-house/kyu
 [cue-go]: https://pkg.go.dev/cuelang.org/go/cue
 [bok-repo]: https://github.com/victor-software-house/bok

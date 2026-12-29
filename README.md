@@ -33,6 +33,10 @@ It keeps closed versus open structs, `#Def` types, `*default | ...` defaults, di
 | `kyu-macros` | Pure-Rust `cue_include!` proc-macro |
 | `kyu-cli` | Standalone `kyu` binary |
 
+## Documentation
+
+- Full API, examples, config tables, and `@rust(...)` reference: [docs/api.md](docs/api.md)
+
 ## License
 
 MIT.
