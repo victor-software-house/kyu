@@ -36,8 +36,9 @@ The emitter uses `quote`, `syn 3`, and `prettyplease`, plus [`bok`][bok-repo] `0
   `Cargo.toml` metadata (`[workspace.metadata.kyu]`, `[package.metadata.kyu]`) applies only to in-code helpers (`kyu-macros`, `build-rs`).
 - Write config and `IR` schemas in `CUE` under `schemas/`.
   Export Draft 2020-12 JSON Schemas to `generated/schemas/`.
+- Build `kyu-cli` on `ctl-core =0.9.0-rc.25` (`App`, `EnvPrefix` `KYU_*`, `skill!`/`topic!`/`doc!` in `crates/kyu-cli/src/skill.rs`, `CommandMeta`, `completion`, Usage `KDL`, `--input`, `mimalloc` on `musl`, `ctl-fixture`, and `packslip` archive packaging; never commit `skills/kyu/SKILL.md`).
 - Keep emitted code clean, documented, and valid for `bok 0.0.5`.
-  Use scoped attributes and zero-arg `bool` flags unless `bool_mode = "param"` is set.
+  Use scoped attributes, `#[bok(on(_, default))]` for 4+ bare defaults, and zero-arg `bool` flags unless `bool_mode = "param"` is set.
 - Test with `#[rstest]`, `insta`, `trybuild`, and real `cue vet` checks.
 - Follow the [architecture decisions][decisions] and [`tasks.yaml`][tasks].
 

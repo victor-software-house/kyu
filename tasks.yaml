@@ -21,13 +21,14 @@ queue:
 
   - id: KYU-002
     title: Scaffold kyu workspace crates, codegen, schemas, and verctl config
-    scope: Cargo.toml, crates, codegen, schemas, generated/schemas, .config/ver.yaml
+    scope: Cargo.toml, crates, codegen, schemas, generated/schemas, .config/ver.yaml, .config/packslip.toml
     outcome: >-
       Bare kyu facade, domain crates under crates/kyu-*/, excluded codegen/,
-      CUE config/IR schemas, deny.toml (banning syn 1 and syn 2 by version and
-      confining ctl-core to kyu-cli through wrappers without wrapping quote or
-      syn 3), .config/ver.yaml, and OIDC release.yml pass CI without publishing
-      empty namesquatting stubs.
+      CUE config/IR schemas, copier-managed deny_bans/feature_sets/generated_paths
+      (banning syn 1 and syn 2 by version and confining ctl-core to kyu-cli and
+      rscue-parser to kyu-pure through wrappers without wrapping quote or syn 3),
+      .config/ver.yaml, .config/packslip.toml, and OIDC release.yml pass CI
+      without publishing empty namesquatting stubs.
     blocked_by:
       - KYU-001
     acceptance:
@@ -103,8 +104,11 @@ queue:
     title: Build kyu CLI, pure-Rust kyu-macros, build-rs, and *_tool.cue
     scope: crates/kyu-cli, crates/kyu-macros, crates/kyu
     outcome: >-
-      kyu-cli ships generate, check, vet, ir dump, schema export, and
-      init --codegen on ctl-core Diagnostic/Text with ANSI-free JSON envelopes;
+      kyu-cli builds on ctl-core =0.9.0-rc.25 (App, EnvPrefix KYU_*, skill! and
+      describe with zero committed SKILL.md, completion, Usage KDL, --input,
+      Diagnostic/Text with ANSI-free JSON envelopes, mimalloc on musl,
+      ctl-fixture tests/it/main.rs, and [workspace.metadata.size]) shipping
+      generate, check, vet, ir dump, schema export, and init --codegen;
       kyu-macros ships IDE-ready cue_include! backed exclusively by kyu-pure
       (zero Go/FFI, CompleteWithBraces, const _: fn() probes); kyu adds opt-in
       build-rs and a *_tool.cue recipe. Newly implemented crates bootstrap once
@@ -112,7 +116,7 @@ queue:
     blocked_by:
       - KYU-006
     acceptance:
-      - Terminal and JSON diagnostic snapshots pass with zero ANSI in JSON
+      - Terminal, JSON, kyu skill, kyu describe, and check:size checks pass with zero ANSI in JSON
       - mise run check:features, trybuild macro tests, and check:registry pass
     plan: openspec/changes/architecture-plan/proposal.md
 
@@ -121,9 +125,10 @@ queue:
     scope: tests, .github/workflows, docs
     outcome: >-
       CI verifies valid and invalid payloads against real Go CUE v0.18.1,
-      publishes CI-built kyu CLI GitHub Release tarballs (linux-x64,
-      linux-arm64, macos-arm64) with checksums for mise, and graduates 0.0.1
-      via verctl OIDC trusted publishing across every workspace crate.
+      publishes signed packslip kyu CLI GitHub Release tarballs (linux-x64,
+      linux-arm64, macos-arm64 with share/skills/kyu/SKILL.md and
+      share/usage/kyu.kdl), and graduates 0.0.1 via verctl OIDC trusted
+      publishing across every workspace crate.
     blocked_by:
       - KYU-007
     acceptance:

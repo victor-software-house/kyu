@@ -174,7 +174,8 @@ const fn default_service_config_tls() -> bool { true }
 ### First-class `bok` preset (`preset = "bok"`)
 
 With `preset = "bok"`, string disjunctions use single-source `#[derive(bok::EnumStr)]` (no duplicate `#[serde(...)]`).
-Structs gain typestate `Builder`, `With`, and `Getter` derives with zero-arg `bool` flags unless `@rust(bool_mode = "param")` opts into `#[bok(bool_param)]`:
+Structs emit `bok::Builder`, `bok::With`, `bok::Getter`, and `bok::Partial` using `#[bok(nested)]`, `#[bok(iter)]`, `#[bok(required)]` on required-nullable `Option<T>`, and zero-arg `bool` toggles unless `@rust(bool_mode = "param")` opts into `#[bok(bool_param)]`.
+When a struct has 4 or more bare `#[bok(default)]` fields, `kyu-emit` hoists them to `#[bok(on(_, default))]` to satisfy strict `bok` lints:
 
 ```rust
 /// Output format for service payloads.
@@ -191,8 +192,21 @@ pub enum Format {
     Toml,
 }
 
+/// Arbitrary user labels (open struct).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, bok::With, bok::Getter, bok::Partial)]
+#[bok(partial(derive(Clone, Debug, PartialEq, Eq)))]
+pub struct ServiceConfigLabels {
+    /// Deployment environment.
+    pub env: String,
+    /// Additional open-struct keys preserved on round-trip.
+    #[serde(flatten)]
+    #[bok(iter)]
+    pub extra: BTreeMap<String, JsonValue>,
+}
+
 /// Runtime settings for one API service.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, bok::Builder, bok::With, bok::Getter)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, bok::Builder, bok::With, bok::Getter, bok::Partial)]
+#[bok(partial(derive(Clone, Debug, PartialEq, Eq)))]
 #[serde(deny_unknown_fields)]
 pub struct ServiceConfig {
     /// Service slug used in logs and metrics.
@@ -211,7 +225,7 @@ pub struct ServiceConfig {
     pub tls: bool,
     /// Allow insecure HTTP redirects (uses a bool parameter setter).
     #[serde(default)]
-    #[bok(default = false, bool_param)]
+    #[bok(default, bool_param)]
     pub follow_redirects: bool,
     /// Optional override host (omitted when unset).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -227,24 +241,33 @@ pub struct ServiceConfig {
     /// Outbound auth strategy.
     pub auth: Auth,
     /// Arbitrary user labels (open struct).
+    #[bok(nested, partial(nested))]
     pub labels: ServiceConfigLabels,
 }
 ```
 
-How callers construct and update that generated type:
+How callers construct, update via `.to_builder()`, and patch via `PartialServiceConfig`:
 
 ```rust
 let cfg = ServiceConfig::builder()
     .name("billing-api")
     .without_tls()
     .follow_redirects(true)
-    .maybe_proxy(None)
+    .proxy(None)
     .auth(Auth::Token { token: String::from("secret") })
-    .labels(ServiceConfigLabels { env: String::from("prod"), extra: BTreeMap::new() })
+    .labels(|l| l.with_env("prod").with_extra([("tier", serde_json::json!("core"))]))
     .build();
 
-assert_eq!(cfg.port(), 8080);
-assert_eq!(cfg.format().as_str(), "json");
+let staged = cfg.to_builder().port(9090).tls().build();
+let patched = staged.with_partial(PartialServiceConfig {
+    retries: Some(5),
+    ..PartialServiceConfig::default()
+});
+
+assert_eq!(patched.port(), 9090);
+assert_eq!(patched.retries(), 5);
+assert_eq!(patched.format().as_str(), "json");
+assert_eq!(Format::parse_str("yml"), Some(Format::Yaml));
 ```
 
 ### Validation presets (`garde` vs zero-dep `newtype`) and `schemars`
@@ -399,7 +422,9 @@ env = { CARGO_TARGET_DIR = "codegen/target" }
 
 ## Workflow 2: Standalone CLI (`kyu`)
 
-Run `kyu` directly from `mise`, CI, or polyglot repositories without writing a `codegen/` crate:
+`kyu-cli` builds on [`ctl-core`][ctl-core-repo] (`App`, `EnvPrefix`, `Document`, `SkillDoc`, `CommandMeta`, `completion`, `usage`, `input`, and `diagnostics`).
+Install prebuilt releases through `mise` and `packslip` (`mise use packslip:victor-software-house/kyu`).
+Each release archive bundles the `kyu` binary, shell completions, Usage `KDL` spec (`share/usage/kyu.kdl`), and the Tier 1 `SKILL.md` stub (`share/skills/kyu/SKILL.md` from `kyu skill --stub`).
 
 ```sh
 # Scaffold an excluded codegen/ crate and mise-tasks/codegen.toml
@@ -420,9 +445,17 @@ kyu ir dump schemas/service.cue --backend pure
 # Export Draft 2020-12 JSON Schema for editor autocomplete on kyu config files
 kyu schema export --out generated/schemas/kyu.schema.json
 
-# Machine-readable ANSI-free diagnostic envelopes
+# Machine-readable outputs, declared option files, completions, and built-in agent docs
 kyu generate --format json
+kyu generate --input options.yaml
+kyu describe
+kyu skill
+kyu completion zsh
 ```
+
+Every long option automatically binds `KYU_<LONG>` (`--preset` reads `KYU_PRESET`, `--bool-mode` reads `KYU_BOOL_MODE`).
+CLI flags win over environment variables, and empty environment variables count as unset.
+Output supports `pretty`, `tsv` (default when piped), `csv`, `markdown`, and `--format json` (`--json`, zero `ANSI` escapes; errors write to stderr and leave stdout empty).
 
 ### Standalone config file (`.config/kyu.toml`)
 
@@ -644,3 +677,4 @@ All errors carry stable dot-namespaced codes rendered with source spans in termi
 | `kyu.codegen.drift` | Generated files differ from schemas during `Mode::Check` or `kyu check` |
 
 [bok-repo]: https://github.com/victor-software-house/bok
+[ctl-core-repo]: https://github.com/victor-software-house/ctl-core

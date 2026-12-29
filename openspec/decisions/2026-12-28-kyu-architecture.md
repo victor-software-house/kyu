@@ -31,9 +31,9 @@ Status: **Accepted (locked for `KYU-001` sign-off)**.
 - **2026-12-28 Pure-Rust emitter and `bok 0.0.5` preset:**
   Emit Rust 2024 via `quote`, `syn 3`, and `prettyplease` (no `syn 2`, no `rustfmt` subprocesses).
   Support `bok::EnumStr` (single-source `serde`, `Copy` `as_str(self)`, `aliases`), `Builder`, `With`, `Getter`, `Partial`, `garde`, `TryFrom` newtypes, and `schemars`.
-- **2026-12-28 Structured errors via `ctl-core`:**
-  Use `kyu.<domain>.<reason>` codes, `bok::Defaults` catalogs, and `ctl-core` [`Diagnostic`][ctl-core-diag] in `kyu-cli` only.
-  Keep JSON envelopes free of `ANSI` codes.
+- **2026-12-28 Full `ctl-core =0.9.0-rc.25` CLI bundle and `packslip` packaging:**
+  Build `kyu-cli` on `App::<Cli>::new("kyu")` with `EnvPrefix` (`KYU_*`), `skill!`/`topic!`/`doc!` (`kyu skill`, `kyu describe`, zero committed `SKILL.md`), `kyu completion`, Usage `KDL`, `--input`, and [`Diagnostic`][ctl-core-diag] (`kyu.<domain>.<reason>` in `bok::Defaults` catalogs, `ANSI`-free JSON).
+  Package `share/skills/kyu/SKILL.md` and `share/usage/kyu.kdl` via `.config/packslip.toml`, allocate with `mimalloc` on `musl`, test with `ctl-fixture` (`tests/it/main.rs`), and track `[workspace.metadata.size]`.
 - **2026-12-28 Patch-only `0.0.0` -> `0.0.1-rc.*` -> `0.0.1` releases:**
   Wire [`verctl`][verctl-repo] right after `KYU-001`.
   Bootstrap `0.0.0` once per crate locally only after working code lands (`trustpub_only = true`, zero empty stubs).
@@ -44,5 +44,5 @@ Status: **Accepted (locked for `KYU-001` sign-off)**.
 
 [tasks]: ../../tasks.yaml
 [bok-repo]: https://github.com/victor-software-house/bok
-[ctl-core-diag]: https://github.com/victor-software-house/ctl-core/blob/v0.9.0-rc.24/crates/core/src/diagnostic.rs
+[ctl-core-diag]: https://github.com/victor-software-house/ctl-core/blob/v0.9.0-rc.25/crates/core/src/diagnostic.rs
 [verctl-repo]: https://github.com/victor-software-house/verctl

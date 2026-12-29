@@ -101,10 +101,10 @@ All surfaces share `kyu-ir`, `kyu-config`, `kyu-extract`, and `kyu-emit`:
 
    Published crates get checked-in `.rs` modules, native IDE support, and zero codegen or Go deps.
 
-2. **Standalone CLI (`kyu` binary):**
-   Ships `generate`, `check`, `vet`, `ir dump`, `schema export`, and `init --codegen`.
-   `init --codegen` scaffolds the excluded `codegen/` crate and `mise-tasks/codegen.toml`.
-   The CLI includes both `pure` and `go` backends.
+2. **Standalone CLI (`kyu` binary on [`ctl-core`][ctl-core-repo] `=0.9.0-rc.25`):**
+   Ships `generate`, `check`, `vet`, `ir dump`, `schema export`, and `init --codegen`, plus built-in `kyu skill`, `kyu describe`, and `kyu completion`.
+   Uses `App::<Cli>::new("kyu")` with `#[command(env_prefix = "KYU")]`, `--input`, and `pretty`/`tsv`/`csv`/`markdown`/`json` output.
+   Includes both `pure` and `go` backends and ships signed `packslip` release tarballs (`share/skills/kyu/SKILL.md` and `share/usage/kyu.kdl`).
 
 3. **IDE-ready proc-macro (`kyu-macros`, `cue_include!`):**
    Expands declarative `.cue` schemas inline inside `rustc`, `rust-analyzer`, and RustRover.
@@ -143,8 +143,8 @@ kyu/
 ```
 
 - **`syn 3` allowed; `syn 1` and `syn 2` banned.**
-  `deny.toml` enforces `multiple-versions = "deny"` and bans `syn 1` and `syn 2` by version.
-  It confines `ctl-core` to `kyu-cli` via `wrappers` and never wraps `quote` or `syn 3`.
+  Update `deny.toml`, `feature_sets`, and `generated_paths` through `copier update --data` (never hand-editing `.copier-answers.yml`).
+  `deny.toml` enforces `multiple-versions = "deny"`, bans `syn 1` and `syn 2` by version, confines `ctl-core` to `kyu-cli` and `rscue-parser` to `kyu-pure` via `wrappers`, and never wraps `quote` or `syn 3`.
 - **Internal codegen (`codegen/`):** mirrors root `[lints]` and `[profile.dev]`.
   It formats with `quote!`, `syn::parse_file`, and `prettyplease::unparse` (`#[rustfmt::skip]` on `@generated` files) and wires `mise run codegen:check`.
 - **Prose names (`code-rules.md` section 3.5):** no `Kind`, `Type`, `Info`, `Data`, `Item`, `Value`, `Helper`, or `Util` identifiers.
@@ -179,8 +179,8 @@ Composable presets:
 
 2. **`bok 0.0.5` (first-class opt-in):**
    - Pure string unions emit `#[derive(bok::EnumStr)]` with single-source `#[bok(serde)]`, default `Copy` `as_str(self)` (`no_copy` opt-out), `aliases(...)`, `trim`, `case_insensitive`, `Display`, `FromStr`, and `ParseEnumError`.
-   - Structs emit `#[derive(bok::Builder)]`, `With`, `Getter`, and `Partial` with scoped `#[bok(builder(...))]` and `#[bok(getter(...))]` tags, zero-arg `bool` toggles, `#[bok(default = ...)]`, and `on(...)` rules.
-   - Optional `[workspace.metadata.bok]` or `bok.toml` defaults keep generated modules terse.
+   - Structs emit `#[derive(bok::Builder)]`, `With`, `Getter`, and `Partial` with scoped `#[bok(builder(...))]` and `#[bok(getter(...))]` tags, `#[bok(nested)]` and `#[bok(partial(nested))]` on composite fields, `#[bok(iter)]` on open maps and sequences, `#[bok(required)]` on required-nullable `Option<T>`, and zero-arg `bool` toggles.
+   - Structs with 4 or more bare `#[bok(default)]` fields hoist to `#[bok(on(_, default))]`, and optional `[workspace.metadata.bok]` defaults keep generated modules terse.
 
 3. **Validation (opt-in):** `garde 0.23.0` derives or zero-dep `TryFrom` newtypes with generated `Display` and `std::error::Error` impls (`validation = "garde" | "newtype" | "none"`).
 
@@ -212,13 +212,18 @@ Locked precedence (broadest to narrowest):
 Representative knobs: `preset`, `layout`, `vis`, `closed_structs`, `open_structs`, `int_default`, `string_type`, `bytes_type`, `list_type`, `bool_mode`, `recursive`, `non_exhaustive`, `nullable_optional`, `validation`, `emit_docs`, `emit_defaults`, `extra_derives`, `header`, and `backend`.
 `@rust(...)` keys use the same names per scope and fail with spans and typo hints on bad keys or conflicts.
 
-## Structured diagnostics (`ctl-core`)
+## CLI chassis and diagnostics (`ctl-core =0.9.0-rc.25`)
 
-`kyu-cli` uses [`ctl-core`][ctl-core-repo] (`0.9.0-rc.24` today; `0.9.0-rc.25` when released) `Diagnostic` (`annotate-snippets 0.12.18`) and `ctl-text` `Text` domain-specific language (`DSL`).
+`kyu-cli` builds on [`ctl-core`][ctl-core-repo] `=0.9.0-rc.25` (`completion`, `describe`, `diagnostics`, `input`, `input-document`, `skill`, `usage`).
 Core crates (`kyu-ir`, `kyu-config`, `kyu-pure`, `kyu-emit`) never depend on `ctl-core`.
-Static messages live in `src/assets/errors.toml` via `bok::Defaults`.
-Codes use `kyu.<domain>.<reason>`.
-Human output underlines `CUE` spans; `--format json` emits `ANSI`-free `ErrorBody` envelopes.
+
+- **App and env binding:** `App::<Cli>::new("kyu")` with `#[command(env_prefix = "KYU")]` binds every long flag to `KYU_<LONG>`, supports `--input FILE` (`--input-format`), and renders `pretty`, `tsv`, `csv`, `markdown`, or `ANSI`-free `json`.
+- **Bundled skill and metadata:** `crates/kyu-cli/src/skill.rs` defines `SkillDoc` with `skill!`, `topic!`, `doc!`, and `text!` plus `CommandMeta` hints (`read_only`, `idempotent`, `open_world`) for `kyu skill` and `kyu describe`.
+  No static `skills/kyu/SKILL.md` is committed to git.
+- **`packslip` packaging:** `.config/ver.yaml` `[[assets.generated]]` runs `["{binary}", "skill", "--stub"]` into `share/skills/kyu/SKILL.md` and exports `share/usage/kyu.kdl` for `.config/packslip.toml`.
+- **Static `musl` allocator:** `crates/kyu-cli` configures `mimalloc 0.1.52` under `[target.'cfg(target_env = "musl")'.dependencies]` with `#[global_allocator]` so static Linux binaries avoid `mallocng` lock contention.
+- **Diagnostics and sizing:** Static error catalogs use `bok::Defaults` (`src/assets/errors.toml`) with `kyu.<domain>.<reason>` codes rendered by `Diagnostic` (`annotate-snippets 0.12.18`).
+  `Cargo.toml` records `[workspace.metadata.size]` binary-size budgets checked by `check:size`, and integration tests use `ctl-fixture` in one `tests/it/main.rs` binary (`autotests = false`).
 
 ## Modular additive Cargo features
 
