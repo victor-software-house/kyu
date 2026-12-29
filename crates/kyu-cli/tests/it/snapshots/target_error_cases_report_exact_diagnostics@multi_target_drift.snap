@@ -1,0 +1,5 @@
+---
+source: crates/kyu-cli/tests/it/main.rs
+expression: err.to_string()
+---
+generated module(s) out of date: `<ROOT>/generated/service.rs`, `<ROOT>/generated/other.rs`; run `kyu generate`

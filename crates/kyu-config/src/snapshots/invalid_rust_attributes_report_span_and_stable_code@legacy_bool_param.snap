@@ -1,0 +1,5 @@
+---
+source: crates/kyu-config/src/attr_tests.rs
+expression: err.to_string()
+---
+conflicting `@rust(...)` options: `bool_param` is removed; use `bool_mode = "param"` instead

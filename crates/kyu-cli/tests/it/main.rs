@@ -1,34 +1,51 @@
 //! Integration tests for the `kyu` CLI binary.
 
-use std::{fs, process::ExitCode};
+use std::{fs, path::Path, process::ExitCode};
 
 use clap::Parser as _;
 use ctl_fixture::{fixtures, suite};
 use insta::{Settings, assert_snapshot};
 use kyu_cli::{Report, SummaryReport, app, cli::Cli, execute, execute_in};
-use rstest::rstest;
+use rstest::{Context, rstest};
+
+fn root_mask_settings(root: &Path) -> Settings {
+    let mut settings = Settings::clone_current();
+    settings.add_filter(&regex_escape(&root.display().to_string()), "<ROOT>");
+    settings
+}
+
+fn case_root_mask_settings(ctx: &Context, root: &Path) -> Settings {
+    let mut settings = root_mask_settings(root);
+    if let Some(desc) = ctx.description {
+        settings.set_snapshot_suffix(desc);
+    }
+    settings.set_prepend_module_to_snapshot(false);
+    settings
+}
+
+fn regex_escape(raw: &str) -> String {
+    let mut escaped = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if matches!(
+            ch,
+            '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$'
+        ) {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
+}
 
 #[rstest]
-fn generate_writes_output_and_check_detects_fresh_and_stale_files() {
+fn generate_writes_output_and_check_accepts_fresh_output() {
     let tree = fixtures!("basic");
     let suite = suite!();
-    let root = suite.scenario("cli_generate_check").seed(&tree);
+    let root = suite.scenario("cli_generate_fresh").seed(&tree);
     let schema = root.path().join("service.cue");
     let out = root.path().join("out/service.rs");
     let schema_arg = schema.to_str().expect("utf-8 schema path");
     let out_arg = out.to_str().expect("utf-8 output path");
-
-    let missing_check = app().run_from(
-        [
-            "kyu", "check", "--schema", schema_arg, "--out", out_arg, "--format", "json",
-        ],
-        execute,
-    );
-    assert_ne!(
-        missing_check,
-        ExitCode::SUCCESS,
-        "check must fail when output file is missing"
-    );
 
     let gen_code = app().run_from(
         [
@@ -58,36 +75,41 @@ fn generate_writes_output_and_check_detects_fresh_and_stale_files() {
         execute,
     );
     assert_eq!(clean_check, ExitCode::SUCCESS);
-
-    let stale = root.path().join("stale.rs");
-    let stale_arg = stale.to_str().expect("utf-8 stale path");
-    let stale_check = app().run_from(
-        [
-            "kyu", "check", "--schema", schema_arg, "--out", stale_arg, "--format", "json",
-        ],
-        execute,
-    );
-    assert_ne!(
-        stale_check,
-        ExitCode::SUCCESS,
-        "check must fail when output file drifted"
-    );
 }
 
 #[rstest]
-fn config_flag_applies_settings_and_rejects_missing_or_invalid_files() {
+#[case::missing_output("out/service.rs")]
+#[case::stale_output("stale.rs")]
+fn check_fails_when_output_is_missing_or_stale(#[case] out_rel: &str) {
     let tree = fixtures!("basic");
     let suite = suite!();
-    let root = suite.scenario("cli_config").seed(&tree);
+    let root = suite.scenario("cli_check_drift").seed(&tree);
+    let schema = root.path().join("service.cue");
+    let out = root.path().join(out_rel);
+    let schema_arg = schema.to_str().expect("utf-8 schema path");
+    let out_arg = out.to_str().expect("utf-8 output path");
+
+    let code = app().run_from(
+        [
+            "kyu", "check", "--schema", schema_arg, "--out", out_arg, "--format", "json",
+        ],
+        execute,
+    );
+    assert_ne!(code, ExitCode::SUCCESS);
+}
+
+#[rstest]
+fn config_flag_applies_settings() {
+    let tree = fixtures!("basic");
+    let suite = suite!();
+    let root = suite.scenario("cli_config_apply").seed(&tree);
     let schema = root.path().join("service.cue");
     let out = root.path().join("service.rs");
     let cfg = root.path().join("configs/kyu.toml");
-    let missing_cfg = root.path().join("configs/missing.toml");
 
     let schema_arg = schema.to_str().expect("utf-8 schema path");
     let out_arg = out.to_str().expect("utf-8 output path");
     let cfg_arg = cfg.to_str().expect("utf-8 config path");
-    let missing_arg = missing_cfg.to_str().expect("utf-8 missing config path");
 
     let ok_code = app().run_from(
         [
@@ -110,29 +132,35 @@ fn config_flag_applies_settings_and_rejects_missing_or_invalid_files() {
     pub const EMIT_DOCS: bool = false;
     "
     );
-
-    let bad_code = app().run_from(
-        [
-            "kyu",
-            "--config",
-            missing_arg,
-            "generate",
-            "--schema",
-            schema_arg,
-            "--out",
-            out_arg,
-        ],
-        execute,
-    );
-    assert_ne!(
-        bad_code,
-        ExitCode::SUCCESS,
-        "missing --config file must fail"
-    );
 }
 
 #[rstest]
-fn discovers_standalone_config_targets_and_rejects_ambiguous_siblings() {
+fn config_flag_rejects_missing_file() {
+    let tree = fixtures!("basic");
+    let suite = suite!();
+    let root = suite.scenario("cli_config_missing").seed(&tree);
+    let schema = root.path().join("service.cue");
+    let out = root.path().join("service.rs");
+    let missing_cfg = root.path().join("configs/missing.toml");
+
+    let code = app().run_from(
+        [
+            "kyu",
+            "--config",
+            missing_cfg.to_str().expect("utf-8 missing config path"),
+            "generate",
+            "--schema",
+            schema.to_str().expect("utf-8 schema path"),
+            "--out",
+            out.to_str().expect("utf-8 output path"),
+        ],
+        execute,
+    );
+    assert_ne!(code, ExitCode::SUCCESS);
+}
+
+#[rstest]
+fn discovers_standalone_config_targets() {
     let tree = fixtures!("targets");
     let suite = suite!();
     let root = suite.scenario("cli_targets").seed(&tree);
@@ -158,36 +186,21 @@ fn discovers_standalone_config_targets_and_rejects_ambiguous_siblings() {
     let check_cli = Cli::try_parse_from(["kyu", "check"]).expect("check args should parse");
     let check_report = execute_in(check_cli, root.path()).expect("fresh target check should pass");
     assert!(matches!(check_report, Report::Summary(_)));
+}
 
-    let amb_tree = fixtures!("ambiguous");
-    let amb_root = suite.scenario("cli_ambiguous").seed(&amb_tree);
-    let amb_cli = Cli::try_parse_from(["kyu", "generate"]).expect("generate args should parse");
-    let err = execute_in(amb_cli, amb_root.path()).expect_err("ambiguous siblings must fail");
-    let mut settings = Settings::clone_current();
-    settings.add_filter(
-        &regex_escape(&amb_root.path().display().to_string()),
-        "<ROOT>",
-    );
-    settings.bind(|| {
+#[rstest]
+fn rejects_ambiguous_standalone_config_siblings() {
+    let tree = fixtures!("ambiguous");
+    let suite = suite!();
+    let root = suite.scenario("cli_ambiguous").seed(&tree);
+    let cli = Cli::try_parse_from(["kyu", "generate"]).expect("generate args should parse");
+    let err = execute_in(cli, root.path()).expect_err("ambiguous siblings must fail");
+    root_mask_settings(root.path()).bind(|| {
         assert_snapshot!(
             err.to_string(),
             @"ambiguous config files at the same scope: `<ROOT>/.config/kyu.toml` and `<ROOT>/kyu.toml`; pass `--config` or set `config`"
         );
     });
-}
-
-fn regex_escape(raw: &str) -> String {
-    let mut escaped = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        if matches!(
-            ch,
-            '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$'
-        ) {
-            escaped.push('\\');
-        }
-        escaped.push(ch);
-    }
-    escaped
 }
 
 #[rstest]
@@ -221,11 +234,13 @@ fn generate_and_check_surface_schema_diagnostics() {
 }
 
 #[rstest]
-fn missing_schema_or_output_fails_cleanly() {
-    let no_schema = app().run_from(["kyu", "generate"], execute);
-    let no_check_schema = app().run_from(["kyu", "check"], execute);
-    assert_ne!(no_schema, ExitCode::SUCCESS);
-    assert_ne!(no_check_schema, ExitCode::SUCCESS);
+#[case::generate_missing_schema(&["kyu", "generate"])]
+#[case::check_missing_schema(&["kyu", "check"])]
+#[case::generate_missing_out(&["kyu", "generate", "--schema", "service.cue"])]
+#[case::check_missing_out(&["kyu", "check", "--schema", "service.cue"])]
+fn missing_schema_or_output_fails_cleanly(#[case] args: &[&str]) {
+    let code = app().run_from(args.iter().copied(), execute);
+    assert_ne!(code, ExitCode::SUCCESS);
 }
 
 #[rstest]
@@ -258,79 +273,120 @@ fn ir_command_returns_schema_ir_document() {
 }
 
 #[rstest]
-fn markdown_rendering_and_extra_config_formats_behave_cleanly() {
+fn generate_renders_markdown_summary() {
     let tree = fixtures!("basic");
     let suite = suite!();
-    let root = suite.scenario("cli_formats").seed(&tree);
+    let root = suite.scenario("cli_md").seed(&tree);
     let schema = root.path().join("service.cue");
     let out = root.path().join("generated.rs");
-    let bad_cfg = root.path().join("configs/bad.ini");
-    let yaml_cfg = root.path().join("configs/kyu.yaml");
-    let json_cfg = root.path().join("configs/kyu.json");
-    let go_cfg = root.path().join("configs/go.toml");
 
-    let schema_arg = schema.to_str().expect("utf-8 schema path");
-    let out_arg = out.to_str().expect("utf-8 output path");
-    let bad_arg = bad_cfg.to_str().expect("utf-8 bad config path");
-    let yaml_arg = yaml_cfg.to_str().expect("utf-8 yaml config path");
-    let json_arg = json_cfg.to_str().expect("utf-8 json config path");
-    let go_arg = go_cfg.to_str().expect("utf-8 go config path");
-
-    let md_gen = app().run_from(
+    let code = app().run_from(
         [
-            "kyu", "generate", "--schema", schema_arg, "--out", out_arg, "--format", "markdown",
+            "kyu",
+            "generate",
+            "--schema",
+            schema.to_str().expect("utf-8 schema path"),
+            "--out",
+            out.to_str().expect("utf-8 output path"),
+            "--format",
+            "markdown",
         ],
         execute,
     );
-    assert_eq!(md_gen, ExitCode::SUCCESS);
-
-    let bad_ext = app().run_from(
-        [
-            "kyu", "--config", bad_arg, "generate", "--schema", schema_arg, "--out", out_arg,
-        ],
-        execute,
-    );
-    assert_ne!(bad_ext, ExitCode::SUCCESS);
-
-    let yaml_code = app().run_from(
-        [
-            "kyu", "--config", yaml_arg, "generate", "--schema", schema_arg, "--out", out_arg,
-        ],
-        execute,
-    );
-    let json_code = app().run_from(
-        [
-            "kyu", "--config", json_arg, "generate", "--schema", schema_arg, "--out", out_arg,
-        ],
-        execute,
-    );
-    if cfg!(feature = "yaml-config") {
-        assert_eq!(yaml_code, ExitCode::SUCCESS);
-    } else {
-        assert_ne!(yaml_code, ExitCode::SUCCESS);
-    }
-    if cfg!(feature = "json-config") {
-        assert_eq!(json_code, ExitCode::SUCCESS);
-    } else {
-        assert_ne!(json_code, ExitCode::SUCCESS);
-    }
-
-    let go_code = app().run_from(["kyu", "--config", go_arg, "ir", schema_arg], execute);
-    assert_ne!(
-        go_code,
-        ExitCode::SUCCESS,
-        "scaffold go backend must report unavailable"
-    );
+    assert_eq!(code, ExitCode::SUCCESS);
 }
 
 #[rstest]
-fn skill_describe_and_completion_exit_cleanly() {
-    let skill_code = app().run_from(["kyu", "skill", "--stub"], execute);
-    let describe_code = app().run_from(["kyu", "describe"], execute);
-    let comp_code = app().run_from(["kyu", "completion", "zsh"], execute);
-    assert_eq!(skill_code, ExitCode::SUCCESS);
-    assert_eq!(describe_code, ExitCode::SUCCESS);
-    assert_eq!(comp_code, ExitCode::SUCCESS);
+#[case::unknown_ini("configs/bad.ini", false)]
+#[case::yaml("configs/kyu.yaml", cfg!(feature = "yaml-config"))]
+#[case::json("configs/kyu.json", cfg!(feature = "json-config"))]
+fn config_file_formats_respect_enabled_features(
+    #[case] cfg_rel: &str,
+    #[case] expect_success: bool,
+) {
+    let tree = fixtures!("basic");
+    let suite = suite!();
+    let root = suite.scenario("cli_cfg_fmt").seed(&tree);
+    let schema = root.path().join("service.cue");
+    let out = root.path().join("generated.rs");
+    let cfg = root.path().join(cfg_rel);
+
+    let code = app().run_from(
+        [
+            "kyu",
+            "--config",
+            cfg.to_str().expect("utf-8 config path"),
+            "generate",
+            "--schema",
+            schema.to_str().expect("utf-8 schema path"),
+            "--out",
+            out.to_str().expect("utf-8 output path"),
+        ],
+        execute,
+    );
+    assert_eq!(code == ExitCode::SUCCESS, expect_success);
+}
+
+#[rstest]
+fn go_backend_config_reports_unavailable_on_scaffold_ir() {
+    let tree = fixtures!("basic");
+    let suite = suite!();
+    let root = suite.scenario("cli_go_cfg").seed(&tree);
+    let schema = root.path().join("service.cue");
+    let go_cfg = root.path().join("configs/go.toml");
+
+    let code = app().run_from(
+        [
+            "kyu",
+            "--config",
+            go_cfg.to_str().expect("utf-8 go config path"),
+            "ir",
+            schema.to_str().expect("utf-8 schema path"),
+        ],
+        execute,
+    );
+    assert_ne!(code, ExitCode::SUCCESS);
+}
+
+#[rstest]
+#[case::skill_stub(&["kyu", "skill", "--stub"])]
+#[case::describe(&["kyu", "describe"])]
+#[case::completion_zsh(&["kyu", "completion", "zsh"])]
+fn built_in_cli_surfaces_exit_cleanly(#[case] args: &[&str]) {
+    let code = app().run_from(args.iter().copied(), execute);
+    assert_eq!(code, ExitCode::SUCCESS);
+}
+
+#[rstest]
+#[case::duplicate_output(&["kyu", "--config", "dup.toml", "generate"])]
+#[case::package_filter(&["kyu", "--config", "pkg.toml", "generate"])]
+#[case::directory_schema(&["kyu", "generate", "--schema", "a", "--out", "out.rs"])]
+#[case::multi_target_drift(&["kyu", "--config", "multi.toml", "check"])]
+fn target_error_cases_report_exact_diagnostics(#[context] ctx: Context, #[case] args: &[&str]) {
+    let tree = fixtures!("target_errors");
+    let suite = suite!();
+    let root = suite.scenario("cli_target_err").seed(&tree);
+    let cli = Cli::try_parse_from(args.iter().copied()).expect("args should parse");
+    let err = execute_in(cli, root.path()).expect_err("invalid target setup must fail");
+    case_root_mask_settings(&ctx, root.path()).bind(|| assert_snapshot!(err.to_string()));
+}
+
+#[rstest]
+fn execute_in_resolves_relative_schema_and_out_against_base_dir() {
+    let tree = fixtures!("target_errors");
+    let suite = suite!();
+    let root = suite.scenario("cli_rel_paths").seed(&tree);
+    let cli = Cli::try_parse_from([
+        "kyu",
+        "generate",
+        "--schema",
+        "a/service.cue",
+        "--out",
+        "rel/service.rs",
+    ])
+    .expect("relative args should parse");
+    execute_in(cli, root.path()).expect("relative schema/out should resolve against base_dir");
+    assert!(root.path().join("rel/service.rs").is_file());
 }
 
 #[rstest]

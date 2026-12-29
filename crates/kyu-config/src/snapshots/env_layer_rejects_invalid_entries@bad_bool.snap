@@ -1,0 +1,5 @@
+---
+source: crates/kyu-config/src/tests.rs
+expression: err.to_string()
+---
+invalid value `maybe` for `KYU_SCHEMARS`: expected one of `true`, `false`, `1`, `0`

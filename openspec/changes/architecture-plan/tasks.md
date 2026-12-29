@@ -17,15 +17,18 @@ Never compile Rust on macOS laptops.
 
 ## Phase 2: Workspace scaffold and `verctl` wiring (`KYU-002`)
 
-- [ ] `KYU-002.1` Scaffold `crates/kyu-{ir,config,pure,go,extract,emit,macros,cli}/`, excluded `codegen/`, `schemas/`, `generated/schemas/`, `mise` tasks (`codegen:check`, `check:schemas`), `copier update --data` (`deny_bans`, `feature_sets`, `generated_paths`), `.config/ver.toml`, `.config/packslip.toml`, and `OIDC` `release.yml`.
+- [x] `KYU-002.1` Scaffold `crates/kyu-{ir,config,pure,go,extract,emit,macros,cli}/`, excluded `codegen/`, `schemas/`, `generated/schemas/`, `mise` tasks (`codegen:check`, `check:schemas`), `copier update --data` (`deny_bans`, `feature_sets`, `generated_paths`), `.config/ver.toml`, `.config/packslip.toml`, and `OIDC` `release.yml`.
   Verify: `mise run verify`, `mise run codegen:check`, and `mise run check:schemas` pass in CI.
+  - 2026-12-29 UTC: Merged [PR #2][pr-2] at `4282ac2` with all checks green (including `verify:coverage`), zero open threads, and `release.yml` registered on `main` (`.config/ver.toml` and `push` trigger follow in `KYU-003`).
 
 ## Phase 3: Schema `IR` and caller-scoped config (`KYU-003`)
 
-- [ ] `KYU-003.1` Implement `kyu-ir` (`ir_version: 1`, zero Go crates, zero default proc-macro deps) and `schemas/ir.cue` with additive `serde`, `schema`, and `bok` features.
+- [x] `KYU-003.1` Implement `kyu-ir` (`ir_version: 1`, zero Go crates, zero default proc-macro deps) and `schemas/ir.cue` with additive `serde`, `schema`, and `bok` features.
   Verify: `rstest` and `insta` `IR` snapshot tests pass in CI.
-- [ ] `KYU-003.2` Implement `kyu-config`, `schemas/config.cue`, `codegen/` grammar, CLI standalone discovery (`.config/kyu.*`, `.kyu.*`, `kyu.*`), in-code `Cargo.toml` metadata discovery (`[workspace/package.metadata.kyu]`), `TOML`/`YAML`/`JSON` loading, and `@rust(...)` validation.
+  - 2026-12-29 UTC: Implemented lossless `ir_version: 1` `Schema`, `Definition`, `Shape`, `Literal`, `NumericBounds`, `StringRules`, `ListRules`, `ConstraintRule`, and zero-alloc decimal-string `i128`/`u128` codecs; verified golden `IR` snapshot passes `cue vet -c ./schemas -d '#Schema'`.
+- [x] `KYU-003.2` Implement `kyu-config`, `schemas/config.cue`, `codegen/` grammar, CLI standalone discovery (`.config/kyu.*`, `.kyu.*`, `kyu.*`), in-code `Cargo.toml` metadata discovery (`[workspace/package.metadata.kyu]`), `TOML`/`YAML`/`JSON` loading, and `@rust(...)` validation.
   Verify: `mise run codegen:check`, `mise run check:schemas`, ambiguity, caller-split, and cascade tests pass.
+  - 2026-12-29 UTC: Implemented `bok::Partial`-backed `ConfigLayer`, `CallerScope::Cli` vs `CallerScope::InCode` discovery, `KYU_*` env layer, unknown-key typo hints, strict `@rust(...)` validation with spans, `.config/ver.toml` + `release.yml` `push` trigger, and delegated `kyu-cli` config discovery to `kyu-config`.
 
 ## Phase 4: Pure-Rust and Go frontends (`KYU-004`)
 
@@ -66,3 +69,4 @@ Never compile Rust on macOS laptops.
 [research]: research.md
 [verctl-repo]: https://github.com/victor-software-house/verctl
 [pr-1]: https://github.com/victor-software-house/kyu/pull/1
+[pr-2]: https://github.com/victor-software-house/kyu/pull/2

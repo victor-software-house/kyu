@@ -1,6 +1,127 @@
 {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$defs": {
+        "BoundEdge": {
+            "description": "Inclusive or exclusive numeric bound endpoint.",
+            "enum": [
+                "inclusive",
+                "exclusive"
+            ]
+        },
+        "ConstraintRule": {
+            "anyOf": [
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "count": {
+                            "type": "integer",
+                            "minimum": 0
+                        },
+                        "rule": {
+                            "const": "min-fields"
+                        }
+                    },
+                    "required": [
+                        "count",
+                        "rule"
+                    ]
+                },
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "count": {
+                            "type": "integer",
+                            "minimum": 0
+                        },
+                        "rule": {
+                            "const": "max-fields"
+                        }
+                    },
+                    "required": [
+                        "count",
+                        "rule"
+                    ]
+                },
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "expr": {
+                            "type": "string",
+                            "not": {
+                                "const": ""
+                            }
+                        },
+                        "rule": {
+                            "const": "raw-expr"
+                        }
+                    },
+                    "required": [
+                        "expr",
+                        "rule"
+                    ]
+                }
+            ]
+        },
+        "Definition": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "attributes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/RawAttribute"
+                    }
+                },
+                "cue_path": {
+                    "type": "string",
+                    "not": {
+                        "const": ""
+                    }
+                },
+                "deprecated": {
+                    "type": "string"
+                },
+                "docs": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "id": {
+                    "type": "string",
+                    "not": {
+                        "const": ""
+                    }
+                },
+                "rules": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ConstraintRule"
+                    }
+                },
+                "rust_stem": {
+                    "type": "string",
+                    "not": {
+                        "const": ""
+                    }
+                },
+                "shape": {
+                    "$ref": "#/$defs/Shape"
+                },
+                "span": {
+                    "$ref": "#/$defs/SourceSpan"
+                }
+            },
+            "required": [
+                "cue_path",
+                "id",
+                "rust_stem",
+                "shape"
+            ]
+        },
         "DiagnosticEntry": {
             "type": "object",
             "description": "Structured extraction diagnostic carried alongside the IR.",
@@ -8,31 +129,26 @@
             "properties": {
                 "code": {
                     "type": "string",
-                    "description": "Dot-namespaced machine code (`kyu.<domain>.<reason>`).",
                     "not": {
                         "const": ""
                     }
                 },
                 "hint": {
                     "type": "string",
-                    "description": "Optional recovery hint.",
                     "not": {
                         "const": ""
                     }
                 },
                 "message": {
                     "type": "string",
-                    "description": "Concise lowercase diagnostic message.",
                     "not": {
                         "const": ""
                     }
                 },
                 "severity": {
-                    "description": "Severity level.",
                     "$ref": "#/$defs/DiagnosticSeverity"
                 },
                 "span": {
-                    "description": "Optional source span.",
                     "$ref": "#/$defs/SourceSpan"
                 }
             },
@@ -50,35 +166,598 @@
                 "note"
             ]
         },
+        "DisjunctionBranch": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "attributes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/RawAttribute"
+                    }
+                },
+                "docs": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "is_default": {
+                    "type": "boolean"
+                },
+                "literal": {
+                    "$ref": "#/$defs/Literal"
+                },
+                "schema_id": {
+                    "type": "string",
+                    "not": {
+                        "const": ""
+                    }
+                }
+            },
+            "required": [
+                "is_default",
+                "schema_id"
+            ]
+        },
+        "DisjunctionForm": {
+            "enum": [
+                "string-enum",
+                "literal-enum",
+                "tagged-struct",
+                "nullable",
+                "untagged",
+                "mixed"
+            ]
+        },
+        "FloatBound": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "edge": {
+                    "$ref": "#/$defs/BoundEdge"
+                },
+                "limit": {
+                    "type": "string",
+                    "not": {
+                        "const": ""
+                    }
+                }
+            },
+            "required": [
+                "edge",
+                "limit"
+            ]
+        },
+        "IntBound": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "edge": {
+                    "$ref": "#/$defs/BoundEdge"
+                },
+                "limit": {
+                    "type": "string",
+                    "pattern": "^-?[0-9]+$"
+                }
+            },
+            "required": [
+                "edge",
+                "limit"
+            ]
+        },
+        "ListRules": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "max_len": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "min_len": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "unique": {
+                    "type": "boolean"
+                }
+            }
+        },
+        "Literal": {
+            "anyOf": [
+                {
+                    "const": {
+                        "literal": "null"
+                    }
+                },
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "flag": {
+                            "type": "boolean"
+                        },
+                        "literal": {
+                            "const": "bool"
+                        }
+                    },
+                    "required": [
+                        "flag",
+                        "literal"
+                    ]
+                },
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "literal": {
+                            "const": "int"
+                        },
+                        "number": {
+                            "type": "string",
+                            "pattern": "^-?[0-9]+$"
+                        }
+                    },
+                    "required": [
+                        "literal",
+                        "number"
+                    ]
+                },
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "literal": {
+                            "const": "uint"
+                        },
+                        "number": {
+                            "type": "string",
+                            "pattern": "^[0-9]+$"
+                        }
+                    },
+                    "required": [
+                        "literal",
+                        "number"
+                    ]
+                },
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "decimal": {
+                            "type": "string",
+                            "not": {
+                                "const": ""
+                            }
+                        },
+                        "literal": {
+                            "const": "float"
+                        }
+                    },
+                    "required": [
+                        "decimal",
+                        "literal"
+                    ]
+                },
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "literal": {
+                            "const": "string"
+                        },
+                        "text": {
+                            "type": "string"
+                        }
+                    },
+                    "required": [
+                        "literal",
+                        "text"
+                    ]
+                },
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "bytes": {
+                            "type": "array",
+                            "items": {
+                                "type": "integer",
+                                "maximum": 255,
+                                "minimum": 0
+                            }
+                        },
+                        "literal": {
+                            "const": "bytes"
+                        }
+                    },
+                    "required": [
+                        "bytes",
+                        "literal"
+                    ]
+                }
+            ]
+        },
+        "NumericBounds": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "float_max": {
+                    "$ref": "#/$defs/FloatBound"
+                },
+                "float_min": {
+                    "$ref": "#/$defs/FloatBound"
+                },
+                "int_max": {
+                    "$ref": "#/$defs/IntBound"
+                },
+                "int_min": {
+                    "$ref": "#/$defs/IntBound"
+                }
+            }
+        },
+        "PackageRecord": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "attributes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/RawAttribute"
+                    }
+                },
+                "docs": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "import_path": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string",
+                    "not": {
+                        "const": ""
+                    }
+                }
+            },
+            "required": [
+                "import_path",
+                "name"
+            ]
+        },
+        "PatternConstraint": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "entry_schema": {
+                    "type": "string",
+                    "not": {
+                        "const": ""
+                    }
+                },
+                "key_pattern": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "entry_schema"
+            ]
+        },
+        "RawAttribute": {
+            "type": "object",
+            "description": "Unparsed CUE attribute preserved in the IR.",
+            "additionalProperties": false,
+            "properties": {
+                "body": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string",
+                    "not": {
+                        "const": ""
+                    }
+                },
+                "span": {
+                    "$ref": "#/$defs/SourceSpan"
+                }
+            },
+            "required": [
+                "body",
+                "name"
+            ]
+        },
+        "Scalar": {
+            "enum": [
+                "bool",
+                "null",
+                "string",
+                "bytes",
+                "int",
+                "uint",
+                "float",
+                "number"
+            ]
+        },
+        "Shape": {
+            "anyOf": [
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "numeric_bounds": {
+                            "$ref": "#/$defs/NumericBounds"
+                        },
+                        "scalar": {
+                            "$ref": "#/$defs/Scalar"
+                        },
+                        "shape": {
+                            "const": "primitive"
+                        },
+                        "string_rules": {
+                            "$ref": "#/$defs/StringRules"
+                        }
+                    },
+                    "required": [
+                        "scalar",
+                        "shape"
+                    ]
+                },
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "literal": {
+                            "$ref": "#/$defs/Literal"
+                        },
+                        "shape": {
+                            "const": "literal"
+                        }
+                    },
+                    "required": [
+                        "literal",
+                        "shape"
+                    ]
+                },
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "embeddings": {
+                            "type": "array",
+                            "items": {
+                                "type": "string",
+                                "not": {
+                                    "const": ""
+                                }
+                            }
+                        },
+                        "fields": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/$defs/StructField"
+                            }
+                        },
+                        "openness": {
+                            "$ref": "#/$defs/StructOpenness"
+                        },
+                        "patterns": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/$defs/PatternConstraint"
+                            }
+                        },
+                        "shape": {
+                            "const": "struct"
+                        }
+                    },
+                    "required": [
+                        "fields",
+                        "openness",
+                        "shape"
+                    ]
+                },
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "element": {
+                            "type": "string",
+                            "not": {
+                                "const": ""
+                            }
+                        },
+                        "rules": {
+                            "$ref": "#/$defs/ListRules"
+                        },
+                        "shape": {
+                            "const": "list"
+                        }
+                    },
+                    "required": [
+                        "element",
+                        "shape"
+                    ]
+                },
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "elements": {
+                            "type": "array",
+                            "items": {
+                                "type": "string",
+                                "not": {
+                                    "const": ""
+                                }
+                            }
+                        },
+                        "shape": {
+                            "const": "tuple"
+                        },
+                        "tail": {
+                            "type": "string",
+                            "not": {
+                                "const": ""
+                            }
+                        }
+                    },
+                    "required": [
+                        "elements",
+                        "shape"
+                    ]
+                },
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "entry_schema": {
+                            "type": "string",
+                            "not": {
+                                "const": ""
+                            }
+                        },
+                        "key_pattern": {
+                            "type": "string"
+                        },
+                        "shape": {
+                            "const": "map"
+                        }
+                    },
+                    "required": [
+                        "entry_schema",
+                        "shape"
+                    ]
+                },
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "branches": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/$defs/DisjunctionBranch"
+                            }
+                        },
+                        "form": {
+                            "$ref": "#/$defs/DisjunctionForm"
+                        },
+                        "shape": {
+                            "const": "disjunction"
+                        },
+                        "tag_field": {
+                            "type": "string",
+                            "not": {
+                                "const": ""
+                            }
+                        }
+                    },
+                    "required": [
+                        "branches",
+                        "form",
+                        "shape"
+                    ]
+                },
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "newtype": {
+                            "type": "boolean"
+                        },
+                        "shape": {
+                            "const": "alias"
+                        },
+                        "target": {
+                            "type": "string",
+                            "not": {
+                                "const": ""
+                            }
+                        }
+                    },
+                    "required": [
+                        "newtype",
+                        "shape",
+                        "target"
+                    ]
+                },
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "shape": {
+                            "const": "ref"
+                        },
+                        "target": {
+                            "type": "string",
+                            "not": {
+                                "const": ""
+                            }
+                        }
+                    },
+                    "required": [
+                        "shape",
+                        "target"
+                    ]
+                },
+                {
+                    "const": {
+                        "shape": "any"
+                    }
+                },
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "inner": {
+                            "type": "string",
+                            "not": {
+                                "const": ""
+                            }
+                        },
+                        "rules": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/$defs/ConstraintRule"
+                            }
+                        },
+                        "shape": {
+                            "const": "constrained"
+                        }
+                    },
+                    "required": [
+                        "inner",
+                        "rules",
+                        "shape"
+                    ]
+                }
+            ]
+        },
         "SourceSpan": {
             "type": "object",
             "description": "Source file location span in UTF-8 byte offsets and 1-based line/column coordinates.",
             "additionalProperties": false,
             "properties": {
                 "byte_end": {
-                    "type": "integer",
-                    "description": "Exclusive end UTF-8 byte offset."
+                    "type": "integer"
                 },
                 "byte_start": {
                     "type": "integer",
-                    "description": "Start UTF-8 byte offset.",
                     "minimum": 0
                 },
                 "column": {
                     "type": "integer",
-                    "description": "1-based start column.",
                     "minimum": 1
                 },
                 "file": {
                     "type": "string",
-                    "description": "Repository-relative or logical source path.",
                     "not": {
                         "const": ""
                     }
                 },
                 "line": {
                     "type": "integer",
-                    "description": "1-based start line.",
                     "minimum": 1
                 }
             },
@@ -89,6 +768,94 @@
                 "file",
                 "line"
             ]
+        },
+        "StringRules": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "max_chars": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "min_chars": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "negated_patterns": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "non_empty": {
+                    "type": "boolean"
+                },
+                "patterns": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            }
+        },
+        "StructField": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "attributes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/RawAttribute"
+                    }
+                },
+                "default_literal": {
+                    "$ref": "#/$defs/Literal"
+                },
+                "docs": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "name": {
+                    "type": "string",
+                    "not": {
+                        "const": ""
+                    }
+                },
+                "nullable": {
+                    "type": "boolean"
+                },
+                "optional": {
+                    "type": "boolean"
+                },
+                "required": {
+                    "type": "boolean"
+                },
+                "schema_id": {
+                    "type": "string",
+                    "not": {
+                        "const": ""
+                    }
+                },
+                "span": {
+                    "$ref": "#/$defs/SourceSpan"
+                }
+            },
+            "required": [
+                "name",
+                "nullable",
+                "optional",
+                "required",
+                "schema_id"
+            ]
+        },
+        "StructOpenness": {
+            "enum": [
+                "closed",
+                "open",
+                "closed-with-pattern"
+            ]
         }
     },
     "type": "object",
@@ -97,29 +864,36 @@
     "properties": {
         "cue_version": {
             "type": "string",
-            "description": "Evaluated CUE toolchain or language version tag.",
             "not": {
                 "const": ""
             }
         },
+        "definitions": {
+            "type": "object",
+            "additionalProperties": {
+                "$ref": "#/$defs/Definition"
+            }
+        },
         "diagnostics": {
             "type": "array",
-            "description": "Diagnostics collected during extraction.",
             "items": {
                 "$ref": "#/$defs/DiagnosticEntry"
             }
         },
         "ir_version": {
-            "description": "Wire schema format version.",
             "const": 1
         },
         "module_path": {
-            "type": "string",
-            "description": "CUE module path when loaded from a module."
+            "type": "string"
+        },
+        "packages": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/PackageRecord"
+            }
         },
         "roots": {
             "type": "array",
-            "description": "Root definition IDs emitted by default.",
             "items": {
                 "type": "string",
                 "not": {

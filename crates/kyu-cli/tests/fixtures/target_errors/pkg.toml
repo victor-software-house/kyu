@@ -1,0 +1,4 @@
+[[targets]]
+schema = "a/service.cue"
+package = "service"
+out_dir = "generated"

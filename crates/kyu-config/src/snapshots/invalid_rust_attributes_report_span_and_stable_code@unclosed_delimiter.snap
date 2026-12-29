@@ -1,0 +1,5 @@
+---
+source: crates/kyu-config/src/attr_tests.rs
+expression: err.to_string()
+---
+invalid `@rust(...)` syntax: unclosed delimiter in `@rust(...)`

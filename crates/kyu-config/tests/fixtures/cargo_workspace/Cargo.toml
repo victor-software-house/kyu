@@ -1,0 +1,7 @@
+[workspace]
+members = ["crates/*"]
+exclude = ["codegen"]
+
+[workspace.metadata.kyu]
+config = ".config/base.toml"
+preset = "bok"
