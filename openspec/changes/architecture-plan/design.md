@@ -48,7 +48,7 @@ Neither backend shells out to an external `cue` CLI or sidecar binary.
 ### 1. `kyu-pure`: pure-Rust declarative frontend
 
 - Wraps [`rscue-parser`][rscue-repo] and `rscue-core` privately inside `crates/kyu-pure/`.
-  That adds ~16 small crates with zero `syn 2`, zero `HTTP`, zero `TLS`, zero C code, and zero `unsafe`.
+  That adds ~16 small crates with zero `syn 2`, zero `HTTP`, zero `TLS`, and zero C code, while `kyu-pure` itself uses zero `unsafe`.
 - Never pulls `rscue-evaluator` or `rscue-loader`.
   Those pull 210 crates (including `aws-lc-sys`, `ureq`, and `syn 2`) and drop doc comments.
 - Walks the parsed `AST` directly and attaches doc comments from `File.comments` by byte span.
@@ -60,7 +60,7 @@ Neither backend shells out to an external `cue` CLI or sidecar binary.
 
 ### 2. `kyu-go`: opt-in source-built Go v0.18.1 `c-archive`
 
-- Lives in `extractor/` (~300 to 500 lines of Go 1.27).
+- Lives in `crates/kyu-go/extractor/` (~300 to 500 lines of Go 1.27) so `cargo package` ships it in the `kyu-go` crate tarball.
   It imports only stable [`cuelang.org/go`][cue-go] v0.18.1 packages: `cue`, `cue/cuecontext`, `cue/load`, and `cue/errors`.
   Updating `CUE` comes down to bumping `cuelang.org/go` in `go.mod`.
 - Exposes a frozen 3-function C `ABI` via `go build -buildmode=c-archive`:
@@ -70,7 +70,7 @@ Neither backend shells out to an external `cue` CLI or sidecar binary.
   Calls exchange versioned JSON (`ir_version: 1`).
   Go panics recover and return structured JSON error spans.
 - **No `serde_derive` prebuilt trap:** `kyu-go` never bundles opaque `.a` blobs or downloads prebuilt archives in `build.rs`.
-  When a caller enables `go`, `kyu-go/build.rs` builds transparently from checked-in Go source in `extractor/`.
+  When a caller enables `go`, `kyu-go/build.rs` builds transparently from checked-in Go source in `crates/kyu-go/extractor/`.
 - **macOS and `docs.rs` builds:** On macOS, `build.rs` links `CoreFoundation` and `Security` frameworks.
   Under `DOCS_RS`, `build.rs` skips Go builds and compiles stub `ABI` symbols returning a structured error so `--all-features` docs link cleanly.
 - **Isolated `unsafe`:** `kyu-go` contains all foreign function interface (`FFI`) calls behind safe Rust APIs.
@@ -107,7 +107,7 @@ All surfaces share `kyu-ir`, `kyu-config`, `kyu-extract`, and `kyu-emit`:
 
 3. **IDE-ready proc-macro (`kyu-macros`, `cue_include!`):**
    Expands declarative `.cue` schemas inline inside `rustc`, `rust-analyzer`, and RustRover.
-   It uses `kyu-pure` only (zero Go, zero `FFI`, zero `build.rs`).
+   It uses `kyu-pure` only (zero Go and zero `FFI`, with zero `build.rs` in `kyu-macros`).
    It parses with error recovery over `proc_macro2::TokenStream`, keeps exact spans, and emits `CompleteWithBraces` and `const _: fn()` probes.
    It never uses recursive `macro_rules!`.
 
@@ -128,13 +128,13 @@ kyu/
 │   ├── kyu-config/              # caller-scoped discovery, multi-format, @rust(...)
 │   ├── kyu-pure/                # pure-Rust declarative frontend (no FFI)
 │   ├── kyu-go/                  # opt-in source-built Go v0.18.1 c-archive + vet
+│   │   └── extractor/           # packaged Go module (go 1.27, cuelang.org/go v0.18.1)
+│   │       ├── bridge.go        # //export kyu_extract, kyu_vet, kyu_free
+│   │       └── internal/        # loader, walker, ir, attrs, errors
 │   ├── kyu-extract/             # Extractor trait unifying pure + go
 │   ├── kyu-emit/                # Rust 2024 emitter + serde/bok/garde/schemars
 │   ├── kyu-macros/              # IDE-ready cue_include! on kyu-pure only
 │   └── kyu-cli/                 # bin `kyu`, ctl-core diagnostics
-├── extractor/                   # Go module (go 1.27, cuelang.org/go v0.18.1)
-│   ├── bridge.go                # //export kyu_extract, kyu_vet, kyu_free
-│   └── internal/                # loader, walker, ir, attrs, errors
 ├── cue.mod/module.cue           # pinned CUE v0.18.1 module
 ├── schemas/                     # CUE config and IR schemas
 ├── generated/schemas/           # Draft 2020-12 JSON Schemas (never hand-edited)
@@ -181,7 +181,7 @@ Composable presets:
    - Structs emit `#[derive(bok::Builder)]`, `With`, `Getter`, and `Partial` with scoped `#[bok(builder(...))]` and `#[bok(getter(...))]` tags, zero-arg `bool` toggles, `#[bok(default = ...)]`, and `on(...)` rules.
    - Optional `[workspace.metadata.bok]` or `bok.toml` defaults keep generated modules terse.
 
-3. **Validation (opt-in):** `garde 0.23.0` derives or zero-dep `TryFrom` newtypes with `thiserror 2` (`validation = "garde" | "newtype" | "none"`).
+3. **Validation (opt-in):** `garde 0.23.0` derives or zero-dep `TryFrom` newtypes with generated `Display` and `std::error::Error` impls (`validation = "garde" | "newtype" | "none"`).
 
 4. **JSON Schema (opt-in):** `schemars 1.2.3` derives.
 
@@ -233,7 +233,8 @@ Human output underlines `CUE` spans; `--format json` emits `ANSI`-free `ErrorBod
 | `kyu-cli` | `pure`, `go`, `bok`, `garde`, `schemars`, `vet`, `diagnostics` | `cue-config`, `yaml-config`, `json-config` |
 | `kyu` | `ir`, `config`, `pure`, `emit`, `codegen` | `go`, `vet`, `bok`, `garde`, `schemars`, `build-rs`, `macros`, `diagnostics` |
 
-With pure-Rust defaults, `kyu` and `kyu-macros` build with zero Go toolchain, zero `unsafe`, and zero `build.rs` scripts unless a consumer turns on `go`.
+With pure-Rust defaults, `kyu` and `kyu-macros` need zero Go toolchain.
+First-party crates in that graph add zero `unsafe` and zero `build.rs` scripts unless a consumer turns on `go`.
 
 ## Verification and release lifecycle
 

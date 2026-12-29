@@ -19,7 +19,7 @@ The emitter uses `quote`, `syn 3`, and `prettyplease`, plus [`bok`][bok-repo] `0
   Switch to `0.0.1-rc.*` pre-releases in CI via `OIDC` trusted publishing until all surfaces are ready, then graduate `0.0.1`.
 - Never shell out to an external `cue` CLI or sidecar binary.
 - Never bundle or download opaque prebuilt binaries inside `crates.io` crates or `build.rs`.
-  `kyu-go` compiles transparently from checked-in Go source in `extractor/` via `go build -buildmode=c-archive` behind the opt-in `go` feature.
+  `kyu-go` compiles transparently from checked-in Go source in `crates/kyu-go/extractor/` via `go build -buildmode=c-archive` behind the opt-in `go` feature.
   Prebuilt binaries ship only as normal CI-built `kyu` CLI GitHub Releases for `mise`.
 - Keep `kyu-macros` (`cue_include!`) backed only by `kyu-pure` so proc-macros stay pure Rust and fast in IDEs.
 - Keep `crates/kyu-emit/` and `codegen/` on `quote`, `syn 3`, and `prettyplease`.
@@ -37,7 +37,7 @@ The emitter uses `quote`, `syn 3`, and `prettyplease`, plus [`bok`][bok-repo] `0
 - Write config and `IR` schemas in `CUE` under `schemas/`.
   Export Draft 2020-12 JSON Schemas to `generated/schemas/`.
 - Keep emitted code clean, documented, and valid for `bok 0.0.5`.
-  Use scoped attributes and zero-arg `bool` flags unless `bool_param` is set.
+  Use scoped attributes and zero-arg `bool` flags unless `bool_mode = "param"` is set.
 - Test with `#[rstest]`, `insta`, `trybuild`, and real `cue vet` checks.
 - Follow the [architecture decisions][decisions] and [`tasks.yaml`][tasks].
 

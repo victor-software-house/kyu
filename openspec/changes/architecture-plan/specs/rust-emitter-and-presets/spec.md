@@ -34,7 +34,7 @@ When the `bok` preset is enabled, `kyu-emit` SHALL emit idiomatic [`bok`][bok-re
 #### Scenario: Struct builder toggles bool flags
 
 - **WHEN** a struct includes `enabled: bool` under `preset = "bok"`
-- **THEN** `bok::Builder` emits zero-arg flag toggles unless `bool_param` is configured
+- **THEN** `bok::Builder` emits zero-arg flag toggles unless `bool_mode = "param"` is configured
 
 ### Requirement: Composable validation and schema presets
 

@@ -18,7 +18,7 @@ Excluded `codegen/` crates stay first-class.
 ## Changes
 
 - Set up the workspace under `crates/kyu*` using the short, free `kyu` name (`kyu`, `kyu-ir`, `kyu-config`, `kyu-pure`, `kyu-go`, `kyu-extract`, `kyu-emit`, `kyu-macros`, `kyu-cli`).
-  Add excluded `codegen/`, Go `extractor/`, and `CUE` `schemas/`.
+  Add excluded `codegen/`, Go `crates/kyu-go/extractor/`, and `CUE` `schemas/`.
 - Ship two in-process frontends behind `Extractor`:
   - `kyu-pure`: pure-Rust `CUE` frontend on `rscue-parser` and `rscue-core` (~16 small crates, keeps `File.comments`).
     It powers pure-Rust builds and `kyu-macros` (`cue_include!`).

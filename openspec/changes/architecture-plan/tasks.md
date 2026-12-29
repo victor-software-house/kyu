@@ -30,7 +30,7 @@ Never compile Rust on macOS laptops.
 
 - [ ] `KYU-004.1` Implement `kyu-pure` over private `rscue-parser` + `rscue-core` (~16 crates, pure Rust, zero Go) with `File.comments` doc extraction, declarative schema lowering, and `kyu.pure.unsupported_dynamic` diagnostics.
   Verify: pure-Rust fixture tests, doc-comment tests, and dynamic-feature error snapshots pass in CI.
-- [ ] `KYU-004.2` Build `extractor/` (`go 1.27`, `cuelang.org/go v0.18.1`) and `kyu-go` source-built `c-archive` (`kyu_extract`, `kyu_vet`, `kyu_free`, macOS links, `DOCS_RS` stubs, no prebuilt fetch).
+- [ ] `KYU-004.2` Build `crates/kyu-go/extractor/` (`go 1.27`, `cuelang.org/go v0.18.1`) and `kyu-go` source-built `c-archive` (`kyu_extract`, `kyu_vet`, `kyu_free`, macOS links, `DOCS_RS` stubs, no prebuilt fetch).
   Wire `kyu-extract` parity and `CUE` config loading.
   Verify: `go test -race -count=1 ./...`, fuzz seeds, `golangci-lint`, panic, deadline, size cap, `DOCS_RS`, and parity tests pass in CI.
 

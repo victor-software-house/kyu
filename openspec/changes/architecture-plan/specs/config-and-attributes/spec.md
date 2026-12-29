@@ -45,7 +45,7 @@ For in-code helpers only, inline `Cargo.toml` metadata SHALL override standalone
 
 #### Scenario: Field attribute overrides workspace preset
 
-- **WHEN** workspace config sets `bool_mode = "flag"` and a field declares `@rust(bool_param)`
+- **WHEN** workspace config sets `bool_mode = "flag"` and a field declares `@rust(bool_mode = "param")`
 - **THEN** only that field emits a `bool` parameter setter
 
 ### Requirement: Strict `@rust(...)` attribute validation

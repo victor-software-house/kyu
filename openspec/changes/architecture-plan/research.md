@@ -73,7 +73,7 @@ Every existing `CUE`-related repository and crates.io family was inspected at it
 - The official `cue` v0.18.1 Go binary weighs 23 MB on disk.
 - Even a minimal Go extractor over `cuelang.org/go/cue` + `cue/load` pulls the Go runtime, `internal/core/adt`, `mod/modload`, `net/http`, `crypto/tls`, `math/big`, `regexp`, and `reflect` (~10 to 18 MB for both `c-archive` and `GOOS=wasip1` `Wasm`; `TinyGo` cannot compile `cuelang.org/go`).
 - Downloading prebuilt `.a` or `.wasm` blobs inside `build.rs` or bundling opaque binaries inside `crates.io` tarballs repeats the `serde_derive` supply-chain trap and breaks offline builds.
-- Therefore, `kyu-go` stays opt-in and compiles strictly from checked-in Go source (`extractor/`), while prebuilt binaries ship only as normal CI-built `kyu` CLI GitHub Releases.
+- Therefore, `kyu-go` stays opt-in and compiles strictly from checked-in Go source (`crates/kyu-go/extractor/`), while prebuilt binaries ship only as normal CI-built `kyu` CLI GitHub Releases.
 
 ## `cue` CLI v0.18.1 limits and `codegen/` layout
 

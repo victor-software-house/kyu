@@ -21,7 +21,7 @@ It SHALL attach doc comments from `File.comments` and fail with `kyu.pure.unsupp
 
 ### Requirement: Source-built opt-in Go `CUE` frontend
 
-`kyu-go` SHALL wrap stable [`cuelang.org/go/cue`][cue-go] v0.18.1 packages through a frozen 3-function `c-archive` C `ABI` compiled from checked-in Go source in `extractor/`.
+`kyu-go` SHALL wrap stable [`cuelang.org/go/cue`][cue-go] v0.18.1 packages through a frozen 3-function `c-archive` C `ABI` compiled from checked-in Go source in `crates/kyu-go/extractor/`.
 It SHALL NOT shell out to an external `cue` CLI or download opaque prebuilt archives in `build.rs`.
 
 #### Scenario: Load package with module imports

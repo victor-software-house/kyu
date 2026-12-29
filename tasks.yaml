@@ -53,7 +53,7 @@ queue:
 
   - id: KYU-004
     title: Build kyu-pure and opt-in source-built kyu-go v0.18.1 frontends
-    scope: crates/kyu-pure, extractor, crates/kyu-go, crates/kyu-extract, crates/kyu-config
+    scope: crates/kyu-pure, crates/kyu-go, crates/kyu-extract, crates/kyu-config
     outcome: >-
       kyu-pure parses and lowers declarative CUE schemas in pure Rust over
       private rscue-parser and rscue-core (~16 crates, zero Go/FFI) with

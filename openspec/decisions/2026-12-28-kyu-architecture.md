@@ -14,7 +14,7 @@ Status: **Accepted (locked for `KYU-001` sign-off)**.
   Track a full in-house pure-Rust `CUE` evaluator in [`tasks.yaml`][tasks] (`KYU-009` horizon row).
 - **2026-12-28 Source-built `kyu-go` (no `serde_derive` prebuilt trap):**
   Never bundle opaque archives or download prebuilts in `build.rs`.
-  `kyu-go` builds from checked-in `extractor/` Go source and links macOS `CoreFoundation` and `Security`.
+  `kyu-go` builds from checked-in `crates/kyu-go/extractor/` Go source and links macOS `CoreFoundation` and `Security`.
   Under `DOCS_RS`, it compiles stub `ABI` symbols returning a structured error.
   Prebuilt binaries ship only as normal `kyu` CLI GitHub Releases.
 - **2026-12-28 First-class `codegen/`, CLI, and pure-Rust proc-macro:**
