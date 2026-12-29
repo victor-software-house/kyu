@@ -6,6 +6,7 @@ use clap::Parser as _;
 use ctl_fixture::{fixtures, suite};
 use insta::{Settings, assert_snapshot};
 use kyu_cli::{Report, SummaryReport, app, cli::Cli, execute, execute_in};
+#[cfg(feature = "go")]
 use kyu_ir::{IR_VERSION, SchemaId};
 use rstest::{Context, rstest};
 
@@ -347,6 +348,24 @@ fn go_backend_config_extracts_real_go_cue_ir() {
     assert_eq!(ir.ir_version, IR_VERSION);
     assert_eq!(ir.cue_version, "v0.18.1");
     assert_eq!(ir.roots, [SchemaId::new("service.#Config")]);
+}
+
+#[cfg(feature = "go")]
+#[rstest]
+fn go_backend_rejects_package_filter_on_single_file_target() {
+    let tree = fixtures!("target_errors");
+    let suite = suite!();
+    let root = suite.scenario("cli_go_pkg_file").seed(&tree);
+    let cli = Cli::try_parse_from(["kyu", "--config", "go_pkg_file.toml", "generate"])
+        .expect("args should parse");
+    let err = execute_in(cli, root.path())
+        .expect_err("package filter on single file must fail even with go backend");
+    root_mask_settings(root.path()).bind(|| {
+        assert_snapshot!(
+            err.to_string(),
+            @"target `package` filter `wrong` for `<ROOT>/a/service.cue` is not yet supported"
+        );
+    });
 }
 
 #[rstest]

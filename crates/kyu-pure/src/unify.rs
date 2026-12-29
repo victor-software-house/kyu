@@ -5,16 +5,52 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kyu_ir::{
     BoundEdge, Definition, DisjunctionBranch, DisjunctionForm, FloatBound, IntBound, Literal,
-    NumericBounds, Scalar, SchemaId, Shape, SourceSpan, StringRules, StructOpenness, StructShape,
+    NumericBounds, Scalar, SchemaId, Shape, SourceSpan, StringRules, StructShape,
 };
 
-use crate::PureExtractError;
+use crate::{
+    PureExtractError,
+    decimal::{Decimal, cmp_decimal_str},
+};
 
 /// Which side of a numeric range a bound restricts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BoundSide {
     Min,
     Max,
+}
+
+/// Whether a concrete literal fits a target [`Shape`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LiteralFit {
+    Fits,
+    Mismatch,
+    Unknown,
+}
+
+/// Whether one side of an intersection permits `null`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Nullability {
+    Nullable,
+    NonNull,
+}
+
+/// Intersects nullability across `&`, treating `_` (`Shape::Any`) as permitting
+/// `null`.
+pub(crate) const fn intersect_nullable(
+    lhs: (&Shape, Nullability),
+    rhs: (&Shape, Nullability),
+) -> bool {
+    if matches!(lhs.0, Shape::Any) {
+        matches!(rhs.1, Nullability::Nullable)
+    } else if matches!(rhs.0, Shape::Any) {
+        matches!(lhs.1, Nullability::Nullable)
+    } else {
+        matches!(
+            (lhs.1, rhs.1),
+            (Nullability::Nullable, Nullability::Nullable)
+        )
+    }
 }
 
 /// Merges two numeric bound ranges, keeping the tighter limit on each side.
@@ -27,8 +63,8 @@ pub(crate) fn merge_numeric_bounds(
         (Some(a), Some(b)) => Some(NumericBounds {
             int_min: tighten_int_min(a.int_min, b.int_min),
             int_max: tighten_int_max(a.int_max, b.int_max),
-            float_min: b.float_min.or(a.float_min),
-            float_max: b.float_max.or(a.float_max),
+            float_min: tighten_float_min(a.float_min, b.float_min),
+            float_max: tighten_float_max(a.float_max, b.float_max),
         }),
     }
 }
@@ -61,10 +97,169 @@ fn tighten_int_max(a: Option<IntBound>, b: Option<IntBound>) -> Option<IntBound>
     }
 }
 
+fn tighten_float_min(a: Option<FloatBound>, b: Option<FloatBound>) -> Option<FloatBound> {
+    match (a, b) {
+        (None, other) | (other, None) => other,
+        (Some(x), Some(y)) => Some(match cmp_decimal_str(&x.limit, &y.limit) {
+            Some(Ordering::Greater) => x,
+            Some(Ordering::Less) | None => y,
+            Some(Ordering::Equal) => FloatBound {
+                limit: x.limit,
+                edge: stricter_edge(x.edge, y.edge),
+            },
+        }),
+    }
+}
+
+fn tighten_float_max(a: Option<FloatBound>, b: Option<FloatBound>) -> Option<FloatBound> {
+    match (a, b) {
+        (None, other) | (other, None) => other,
+        (Some(x), Some(y)) => Some(match cmp_decimal_str(&x.limit, &y.limit) {
+            Some(Ordering::Less) => x,
+            Some(Ordering::Greater) | None => y,
+            Some(Ordering::Equal) => FloatBound {
+                limit: x.limit,
+                edge: stricter_edge(x.edge, y.edge),
+            },
+        }),
+    }
+}
+
 const fn stricter_edge(left: BoundEdge, right: BoundEdge) -> BoundEdge {
     match (left, right) {
         (BoundEdge::Exclusive, _) | (_, BoundEdge::Exclusive) => BoundEdge::Exclusive,
         (BoundEdge::Inclusive, BoundEdge::Inclusive) => BoundEdge::Inclusive,
+    }
+}
+
+/// Checks whether a concrete [`Literal`] satisfies a target [`Shape`].
+pub(crate) fn check_literal_against_shape(literal: &Literal, shape: &Shape) -> LiteralFit {
+    match shape {
+        Shape::Any => LiteralFit::Fits,
+        Shape::Literal { literal: other } if literal == other => LiteralFit::Fits,
+        Shape::Primitive {
+            scalar,
+            numeric_bounds,
+            string_rules,
+        } => check_literal_against_primitive(
+            literal,
+            *scalar,
+            numeric_bounds.as_ref(),
+            string_rules.as_ref(),
+        ),
+        Shape::Literal { literal: _ }
+        | Shape::Struct(_)
+        | Shape::List(_)
+        | Shape::Tuple(_)
+        | Shape::Map(_)
+        | Shape::Disjunction(_)
+        | Shape::Alias {
+            target: _,
+            newtype: _,
+        }
+        | Shape::Ref { target: _ }
+        | Shape::Constrained { inner: _, rules: _ } => LiteralFit::Mismatch,
+    }
+}
+
+fn check_literal_against_primitive(
+    literal: &Literal,
+    scalar: Scalar,
+    numeric_bounds: Option<&NumericBounds>,
+    string_rules: Option<&StringRules>,
+) -> LiteralFit {
+    match (literal, scalar) {
+        (Literal::Null, Scalar::Null)
+        | (Literal::Bool { flag: _ }, Scalar::Bool)
+        | (Literal::Bytes { bytes: _ }, Scalar::Bytes) => LiteralFit::Fits,
+        (Literal::String { text }, Scalar::String) => check_string_rules(text, string_rules),
+        (Literal::Int { number }, Scalar::Int | Scalar::Number) => {
+            check_numeric_bounds(&number.to_string(), numeric_bounds)
+        }
+        (Literal::Int { number }, Scalar::Uint) if *number >= 0 => {
+            check_numeric_bounds(&number.to_string(), numeric_bounds)
+        }
+        (Literal::Uint { number }, Scalar::Uint | Scalar::Int | Scalar::Number) => {
+            check_numeric_bounds(&number.to_string(), numeric_bounds)
+        }
+        (Literal::Float { decimal }, Scalar::Float | Scalar::Number) => {
+            check_numeric_bounds(decimal, numeric_bounds)
+        }
+        (
+            Literal::Null
+            | Literal::Bool { flag: _ }
+            | Literal::Bytes { bytes: _ }
+            | Literal::String { text: _ }
+            | Literal::Int { number: _ }
+            | Literal::Uint { number: _ }
+            | Literal::Float { decimal: _ },
+            Scalar::Null
+            | Scalar::Bool
+            | Scalar::Int
+            | Scalar::Uint
+            | Scalar::Float
+            | Scalar::Number
+            | Scalar::String
+            | Scalar::Bytes,
+        ) => LiteralFit::Mismatch,
+    }
+}
+
+fn check_string_rules(text: &str, rules: Option<&StringRules>) -> LiteralFit {
+    rules.map_or(LiteralFit::Fits, |rules| {
+        let char_count = text.chars().count();
+        let violates_len = (rules.non_empty && text.is_empty())
+            || rules.min_chars.is_some_and(|min| char_count < min)
+            || rules.max_chars.is_some_and(|max| char_count > max);
+        if violates_len {
+            LiteralFit::Mismatch
+        } else if !rules.patterns.is_empty() || !rules.negated_patterns.is_empty() {
+            LiteralFit::Unknown
+        } else {
+            LiteralFit::Fits
+        }
+    })
+}
+
+fn check_numeric_bounds(value_decimal: &str, bounds: Option<&NumericBounds>) -> LiteralFit {
+    bounds.map_or(LiteralFit::Fits, |bounds| {
+        Decimal::parse(value_decimal).map_or(LiteralFit::Unknown, |value| {
+            let ok = bounds
+                .int_min
+                .is_none_or(|min| satisfies_min(&value, &min.limit.to_string(), min.edge))
+                && bounds
+                    .int_max
+                    .is_none_or(|max| satisfies_max(&value, &max.limit.to_string(), max.edge))
+                && bounds
+                    .float_min
+                    .as_ref()
+                    .is_none_or(|min| satisfies_min(&value, &min.limit, min.edge))
+                && bounds
+                    .float_max
+                    .as_ref()
+                    .is_none_or(|max| satisfies_max(&value, &max.limit, max.edge));
+            if ok { LiteralFit::Fits } else { LiteralFit::Mismatch }
+        })
+    })
+}
+
+fn satisfies_min(value: &Decimal, limit_raw: &str, edge: BoundEdge) -> bool {
+    let Some(limit) = Decimal::parse(limit_raw) else {
+        return false;
+    };
+    match edge {
+        BoundEdge::Inclusive => value >= &limit,
+        BoundEdge::Exclusive => value > &limit,
+    }
+}
+
+fn satisfies_max(value: &Decimal, limit_raw: &str, edge: BoundEdge) -> bool {
+    let Some(limit) = Decimal::parse(limit_raw) else {
+        return false;
+    };
+    match edge {
+        BoundEdge::Inclusive => value <= &limit,
+        BoundEdge::Exclusive => value < &limit,
     }
 }
 
@@ -134,14 +329,14 @@ pub(crate) fn float_bound_shape(limit: String, edge: BoundEdge, side: BoundSide)
         },
     };
     Shape::Primitive {
-        scalar: Scalar::Float,
+        scalar: Scalar::Number,
         numeric_bounds: Some(bounds),
         string_rules: None,
     }
 }
 
-/// Unifies two shapes under `CUE` `&` rules.
-pub(crate) fn unify_shapes(
+/// Unifies two non-struct shapes under `CUE` `&` rules.
+pub(crate) fn unify_non_struct_shapes(
     lhs: Shape,
     rhs: Shape,
     file: &str,
@@ -149,6 +344,9 @@ pub(crate) fn unify_shapes(
 ) -> Result<Shape, PureExtractError> {
     match (lhs, rhs) {
         (Shape::Any, other) | (other, Shape::Any) => Ok(other),
+        (Shape::Literal { literal: left }, Shape::Literal { literal: right }) if left == right => {
+            Ok(Shape::Literal { literal: left })
+        }
         (
             Shape::Primitive {
                 scalar: s1,
@@ -173,23 +371,36 @@ pub(crate) fn unify_shapes(
                 string_rules: merge_string_rules(r1, r2),
             })
         }
-        (Shape::Struct(a), Shape::Struct(b)) => Ok(Shape::Struct(unify_structs(a, b))),
         (
             Shape::Literal { literal },
-            Shape::Primitive {
+            prim @ Shape::Primitive {
                 scalar: _,
                 numeric_bounds: _,
                 string_rules: _,
             },
         )
         | (
-            Shape::Primitive {
+            prim @ Shape::Primitive {
                 scalar: _,
                 numeric_bounds: _,
                 string_rules: _,
             },
             Shape::Literal { literal },
-        ) => Ok(Shape::Literal { literal }),
+        ) => match check_literal_against_shape(&literal, &prim) {
+            LiteralFit::Fits => Ok(Shape::Literal { literal }),
+            LiteralFit::Mismatch => Err(PureExtractError::UnsupportedDynamic {
+                file: file.to_owned(),
+                detail: String::from("literal does not satisfy primitive constraint"),
+                span: Some(span),
+            }),
+            LiteralFit::Unknown => Err(PureExtractError::UnsupportedDynamic {
+                file: file.to_owned(),
+                detail: String::from(
+                    "literal compatibility with regex constraint requires the `go` backend",
+                ),
+                span: Some(span),
+            }),
+        },
         (
             Shape::Primitive {
                 scalar: _,
@@ -246,43 +457,6 @@ const fn unify_scalars(a: Scalar, b: Scalar) -> Option<Scalar> {
     }
 }
 
-fn unify_structs(mut left: StructShape, right: StructShape) -> StructShape {
-    left.openness = match (left.openness, right.openness) {
-        (StructOpenness::Closed, _) | (_, StructOpenness::Closed) => StructOpenness::Closed,
-        (StructOpenness::ClosedWithPattern, _) | (_, StructOpenness::ClosedWithPattern) => {
-            StructOpenness::ClosedWithPattern
-        }
-        (StructOpenness::Open, StructOpenness::Open) => StructOpenness::Open,
-    };
-    for incoming in right.fields {
-        if let Some(existing) = left.fields.iter_mut().find(|f| f.name == incoming.name) {
-            existing.optional &= incoming.optional;
-            existing.required |= incoming.required;
-            existing.nullable |= incoming.nullable;
-            if incoming.default_literal.is_some() {
-                existing.default_literal = incoming.default_literal;
-            }
-            if existing.docs.is_empty() {
-                existing.docs = incoming.docs;
-            }
-            existing.attributes.extend(incoming.attributes);
-            existing.schema_id = incoming.schema_id;
-        } else {
-            left.fields.push(incoming);
-        }
-    }
-    left.patterns.extend(right.patterns);
-    if matches!(left.openness, StructOpenness::Closed) && !left.patterns.is_empty() {
-        left.openness = StructOpenness::ClosedWithPattern;
-    }
-    for emb in right.embeddings {
-        if !left.embeddings.contains(&emb) {
-            left.embeddings.push(emb);
-        }
-    }
-    left
-}
-
 /// Classifies a disjunction form and optional tag field name.
 pub(crate) fn classify_disjunction(
     branches: &[DisjunctionBranch],
@@ -302,13 +476,30 @@ pub(crate) fn classify_disjunction(
     }
 }
 
+fn resolve_shape<'a>(
+    id: &'a SchemaId,
+    defs: &'a BTreeMap<SchemaId, Definition>,
+) -> Option<&'a Shape> {
+    let mut seen = BTreeSet::new();
+    let mut cur = id;
+    while seen.insert(cur) {
+        let def = defs.get(cur)?;
+        if let Shape::Ref { ref target } = def.shape {
+            cur = target;
+        } else {
+            return Some(&def.shape);
+        }
+    }
+    None
+}
+
 fn classify_non_literal_disjunction(
     branches: &[DisjunctionBranch],
     defs: &BTreeMap<SchemaId, Definition>,
 ) -> (DisjunctionForm, Option<String>) {
     let structs: Vec<&StructShape> = branches
         .iter()
-        .filter_map(|b| match defs.get(&b.schema_id).map(|d| &d.shape) {
+        .filter_map(|b| match resolve_shape(&b.schema_id, defs) {
             Some(Shape::Struct(st)) => Some(st),
             Some(
                 Shape::Primitive {
@@ -344,7 +535,7 @@ fn classify_non_literal_disjunction(
 fn is_null_branch(branch: &DisjunctionBranch, defs: &BTreeMap<SchemaId, Definition>) -> bool {
     matches!(branch.literal, Some(Literal::Null))
         || matches!(
-            defs.get(&branch.schema_id).map(|d| &d.shape),
+            resolve_shape(&branch.schema_id, defs),
             Some(
                 Shape::Primitive {
                     scalar: Scalar::Null,
@@ -387,10 +578,10 @@ fn detect_struct_tag(
 }
 
 fn string_literal_for_schema<'a>(
-    id: &SchemaId,
+    id: &'a SchemaId,
     defs: &'a BTreeMap<SchemaId, Definition>,
 ) -> Option<&'a str> {
-    match defs.get(id).map(|d| &d.shape) {
+    match resolve_shape(id, defs) {
         Some(Shape::Literal {
             literal: Literal::String { text },
         }) => Some(text.as_str()),

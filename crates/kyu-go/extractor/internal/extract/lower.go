@@ -12,6 +12,15 @@ import (
 	"github.com/victor-software-house/kyu/crates/kyu-go/extractor/internal/ir"
 )
 
+const maxLowerDepth = 128
+
+type collapseMode uint8
+
+const (
+	collapseStandalone collapseMode = iota
+	collapseStructField
+)
+
 var maxI128 = new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 127), big.NewInt(1))
 
 type loweredValue struct {
@@ -21,16 +30,19 @@ type loweredValue struct {
 }
 
 type lowerer struct {
-	ctx     context.Context
-	pkgName string
-	schema  ir.Schema
+	ctx       context.Context
+	pkgName   string
+	schema    ir.Schema
+	rootNames map[string]struct{}
+	depth     int
 }
 
 func newLowerer(ctx context.Context, pkgName, cueVersion string) *lowerer {
 	return &lowerer{
-		ctx:     ctx,
-		pkgName: pkgName,
-		schema:  ir.NewEmptySchema(cueVersion),
+		ctx:       ctx,
+		pkgName:   pkgName,
+		schema:    ir.NewEmptySchema(cueVersion),
+		rootNames: make(map[string]struct{}),
 	}
 }
 
@@ -58,10 +70,11 @@ func (l *lowerer) lowerRoot(root cue.Value) error {
 	var entries []topEntry
 	for iter.Next() {
 		sel := iter.Selector()
-		name := sel.String()
-		if strings.HasPrefix(name, "_") {
+		name, ok := selectorName(sel)
+		if !ok {
 			continue
 		}
+		l.rootNames[name] = struct{}{}
 		entries = append(entries, topEntry{
 			name:  name,
 			isDef: sel.IsDefinition(),
@@ -77,7 +90,7 @@ func (l *lowerer) lowerRoot(root cue.Value) error {
 		}
 		id := l.qualifyID(entry.name)
 		attrs := extractAttrs(entry.val, cue.DeclAttr|cue.FieldAttr)
-		lowered, err := l.lowerValue(id, entry.val)
+		lowered, err := l.lowerValue(id, entry.val, collapseStandalone)
 		if err != nil {
 			return err
 		}
@@ -98,6 +111,8 @@ func (l *lowerer) lowerRoot(root cue.Value) error {
 		}
 	}
 
+	l.reclassifyDisjunctions()
+
 	if len(defRoots) > 0 {
 		l.schema.Roots = defRoots
 	} else if len(fieldRoots) > 0 {
@@ -106,17 +121,92 @@ func (l *lowerer) lowerRoot(root cue.Value) error {
 	return nil
 }
 
-func (l *lowerer) lowerValue(pathID string, v cue.Value) (loweredValue, error) {
+func (l *lowerer) reclassifyDisjunctions() {
+	for id := range l.schema.Definitions {
+		def := l.schema.Definitions[id]
+		disj, ok := def.Shape.(ir.DisjunctionShape)
+		if !ok {
+			continue
+		}
+		form, tagField := classifyDisjunction(disj.Branches, l.schema.Definitions)
+		if disj.Form != form || disj.TagField != tagField {
+			disj.Form = form
+			disj.TagField = tagField
+			def.Shape = disj
+			l.schema.Definitions[id] = def
+		}
+	}
+}
+
+func (l *lowerer) refTarget(v cue.Value, pathID string) (string, bool) {
+	refRoot, refPath := v.ReferencePath()
+	if !refRoot.Exists() {
+		return "", false
+	}
+	if len(refRoot.Path().Selectors()) != 0 {
+		return "", false
+	}
+	sels := refPath.Selectors()
+	if len(sels) != 1 {
+		return "", false
+	}
+	sel := sels[0]
+	name, ok := selectorName(sel)
+	if !ok {
+		return "", false
+	}
+	if _, ok := l.rootNames[name]; !ok {
+		return "", false
+	}
+	target := l.qualifyID(name)
+	if target == pathID && l.depth == 1 {
+		return "", false
+	}
+	return target, true
+}
+
+func selectorName(sel cue.Selector) (string, bool) {
+	if sel.PkgPath() != "" {
+		return "", false
+	}
+	if sel.IsDefinition() {
+		return sel.String(), true
+	}
+	if sel.LabelType() == cue.StringLabel {
+		return sel.Unquoted(), true
+	}
+	return "", false
+}
+
+func (l *lowerer) lowerValue(pathID string, v cue.Value, mode collapseMode) (loweredValue, error) {
 	if err := checkDeadline(l.ctx); err != nil {
 		return loweredValue{}, err
 	}
-	if err := v.Err(); err != nil {
-		return loweredValue{}, cueErr("kyu.go.eval_error", err)
+	if l.depth >= maxLowerDepth {
+		return loweredValue{}, &Error{
+			Code:    "kyu.go.max_depth",
+			Message: fmt.Sprintf("recursion depth exceeded at %q", pathID),
+			Span:    spanFromPos(v.Pos()),
+		}
 	}
+	l.depth++
+	defer func() { l.depth-- }()
 
 	op, args := v.Expr()
 	if op == cue.OrOp && len(args) > 1 {
-		return l.lowerDisjunction(pathID, v, args)
+		return l.lowerDisjunction(pathID, v, args, mode)
+	}
+
+	if op != cue.AndOp {
+		if target, ok := l.refTarget(v, pathID); ok {
+			return loweredValue{
+				shape: ir.RefShape{Kind: "ref", Target: target},
+			}, nil
+		}
+	}
+
+	if err := v.Err(); err != nil {
+		return loweredValue{}, cueErr("kyu.go.eval_error", err)
 	}
 
 	// When `*8080 | (int & >=1 & <=65535)` has a subsumed default,
@@ -219,6 +309,14 @@ func (l *lowerer) tryLowerConjunction(pathID string, whole cue.Value, args []cue
 		if s, ok := scalarFromKind(term.IncompleteKind()); ok {
 			scalar = mergeScalar(scalar, hasScalar, s)
 			hasScalar = true
+		}
+		if termOp != cue.NoOp {
+			l.schema.Diagnostics = append(l.schema.Diagnostics, ir.DiagnosticEntry{
+				Code:     "kyu.go.unsupported_constraint",
+				Severity: ir.SeverityWarning,
+				Message:  fmt.Sprintf("constraint %v is not represented in IR", term),
+				Span:     spanFromPos(term.Pos()),
+			})
 		}
 	}
 
@@ -332,7 +430,7 @@ func boundShapeFromValue(arg cue.Value, edge ir.BoundEdge, isMin bool) (ir.Shape
 		}
 		return ir.PrimitiveShape{
 			Kind:          "primitive",
-			Scalar:        ir.ScalarFloat,
+			Scalar:        ir.ScalarNumber,
 			NumericBounds: nb,
 		}, true
 	case cue.BottomKind, cue.NullKind, cue.BoolKind, cue.StringKind, cue.BytesKind, cue.StructKind, cue.ListKind, cue.NumberKind, cue.TopKind:
@@ -342,7 +440,7 @@ func boundShapeFromValue(arg cue.Value, edge ir.BoundEdge, isMin bool) (ir.Shape
 	}
 }
 
-func (l *lowerer) lowerDisjunction(pathID string, whole cue.Value, rawArgs []cue.Value) (loweredValue, error) {
+func (l *lowerer) lowerDisjunction(pathID string, whole cue.Value, rawArgs []cue.Value, mode collapseMode) (loweredValue, error) {
 	flat := flattenOp(cue.OrOp, rawArgs)
 	defVal, hasDefault := whole.Default()
 	var defLit ir.Literal
@@ -355,48 +453,27 @@ func (l *lowerer) lowerDisjunction(pathID string, whole cue.Value, rawArgs []cue
 	type armRecord struct {
 		id        string
 		isDefault bool
+		raw       cue.Value
 		lowered   loweredValue
 	}
 	arms := make([]armRecord, 0, len(flat))
 	for idx, arm := range flat {
 		armID := fmt.Sprintf("%s.%d", pathID, idx)
-		lowered, err := l.lowerValue(armID, arm)
+		lowered, err := l.lowerValue(armID, arm, collapseStandalone)
 		if err != nil {
 			return loweredValue{}, err
 		}
 		isDef := hasDefault && arm.Equals(defVal)
-		arms = append(arms, armRecord{id: armID, isDefault: isDef, lowered: lowered})
+		arms = append(arms, armRecord{id: armID, isDefault: isDef, raw: arm, lowered: lowered})
 	}
 
-	if len(arms) == 2 {
+	if mode == collapseStructField && len(arms) == 2 {
 		a, b := arms[0], arms[1]
-		if a.isDefault && isLiteralShape(a.lowered.shape) && !isLiteralShape(b.lowered.shape) {
-			return loweredValue{
-				shape:          b.lowered.shape,
-				defaultLiteral: defLit,
-				nullable:       b.lowered.nullable,
-			}, nil
+		if collapsed, ok := tryCollapseGoPair(a.isDefault, a.raw, a.lowered, b.raw, b.lowered, defLit); ok {
+			return collapsed, nil
 		}
-		if b.isDefault && isLiteralShape(b.lowered.shape) && !isLiteralShape(a.lowered.shape) {
-			return loweredValue{
-				shape:          a.lowered.shape,
-				defaultLiteral: defLit,
-				nullable:       a.lowered.nullable,
-			}, nil
-		}
-		if isNullShape(a.lowered.shape) && !isNullShape(b.lowered.shape) {
-			return loweredValue{
-				shape:          b.lowered.shape,
-				defaultLiteral: b.lowered.defaultLiteral,
-				nullable:       true,
-			}, nil
-		}
-		if isNullShape(b.lowered.shape) && !isNullShape(a.lowered.shape) {
-			return loweredValue{
-				shape:          a.lowered.shape,
-				defaultLiteral: a.lowered.defaultLiteral,
-				nullable:       true,
-			}, nil
+		if collapsed, ok := tryCollapseGoPair(b.isDefault, b.raw, b.lowered, a.raw, a.lowered, defLit); ok {
+			return collapsed, nil
 		}
 	}
 
@@ -440,12 +517,9 @@ func (l *lowerer) lowerStruct(pathID string, v cue.Value) (loweredValue, error) 
 	for iter.Next() {
 		sel := iter.Selector()
 		name := sel.Unquoted()
-		if strings.HasPrefix(name, "_") {
-			continue
-		}
 		fv := iter.Value()
 		childID := pathID + "." + name
-		lowered, err := l.lowerValue(childID, fv)
+		lowered, err := l.lowerValue(childID, fv, collapseStructField)
 		if err != nil {
 			return loweredValue{}, err
 		}
@@ -468,7 +542,7 @@ func (l *lowerer) lowerStruct(pathID string, v cue.Value) (loweredValue, error) 
 	anyStr := v.LookupPath(cue.MakePath(cue.AnyString))
 	if anyStr.Exists() {
 		entryID := pathID + ".$entry"
-		lowered, err := l.lowerValue(entryID, anyStr)
+		lowered, err := l.lowerValue(entryID, anyStr, collapseStandalone)
 		if err != nil {
 			return loweredValue{}, err
 		}
@@ -511,7 +585,7 @@ func (l *lowerer) lowerList(pathID string, v cue.Value) (loweredValue, error) {
 	idx := 0
 	for iter.Next() {
 		elemID := fmt.Sprintf("%s.%d", pathID, idx)
-		lowered, err := l.lowerValue(elemID, iter.Value())
+		lowered, err := l.lowerValue(elemID, iter.Value(), collapseStandalone)
 		if err != nil {
 			return loweredValue{}, err
 		}
@@ -523,7 +597,7 @@ func (l *lowerer) lowerList(pathID string, v cue.Value) (loweredValue, error) {
 	anyElem := v.LookupPath(cue.MakePath(cue.AnyIndex))
 	if len(elemIDs) == 0 && anyElem.Exists() {
 		elemID := pathID + ".$elem"
-		lowered, err := l.lowerValue(elemID, anyElem)
+		lowered, err := l.lowerValue(elemID, anyElem, collapseStandalone)
 		if err != nil {
 			return loweredValue{}, err
 		}
@@ -539,7 +613,7 @@ func (l *lowerer) lowerList(pathID string, v cue.Value) (loweredValue, error) {
 	var tail string
 	if anyElem.Exists() {
 		tailID := pathID + ".$tail"
-		lowered, err := l.lowerValue(tailID, anyElem)
+		lowered, err := l.lowerValue(tailID, anyElem, collapseStandalone)
 		if err != nil {
 			return loweredValue{}, err
 		}
@@ -633,6 +707,41 @@ func extractConcreteLiteral(v cue.Value) (ir.Literal, bool) {
 	default:
 		return nil, false
 	}
+}
+
+func tryCollapseGoPair(
+	firstDefault bool,
+	firstRaw cue.Value,
+	first loweredValue,
+	secondRaw cue.Value,
+	second loweredValue,
+	defLit ir.Literal,
+) (loweredValue, bool) {
+	if firstDefault && isLiteralShape(first.shape) && !isLiteralShape(second.shape) {
+		if isNullShape(first.shape) && !isNullShape(second.shape) {
+			return loweredValue{
+				shape:          second.shape,
+				defaultLiteral: defLit,
+				nullable:       true,
+			}, true
+		}
+		if secondRaw.Unify(firstRaw).Err() == nil {
+			return loweredValue{
+				shape:          second.shape,
+				defaultLiteral: defLit,
+				nullable:       second.nullable,
+			}, true
+		}
+		return loweredValue{}, false
+	}
+	if isNullShape(first.shape) && !isNullShape(second.shape) {
+		return loweredValue{
+			shape:          second.shape,
+			defaultLiteral: second.defaultLiteral,
+			nullable:       true,
+		}, true
+	}
+	return loweredValue{}, false
 }
 
 func isLiteralShape(s ir.Shape) bool {

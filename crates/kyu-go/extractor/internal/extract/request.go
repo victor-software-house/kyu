@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"time"
 
@@ -187,7 +188,8 @@ func contextWithDeadline(deadlineMS uint64) (context.Context, context.CancelFunc
 	if deadlineMS == 0 {
 		deadlineMS = defaultDeadlineMS
 	}
-	dur := time.Duration(deadlineMS) * time.Millisecond
+	const maxDeadlineMS = uint64(math.MaxInt64 / int64(time.Millisecond))
+	dur := time.Duration(min(deadlineMS, maxDeadlineMS)) * time.Millisecond
 	return context.WithTimeoutCause(
 		context.Background(),
 		dur,

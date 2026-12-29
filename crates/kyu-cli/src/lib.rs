@@ -402,21 +402,27 @@ fn load_schema(
     package: Option<&str>,
     explicit_backend: Option<Backend>,
 ) -> Result<Schema, CliError> {
-    if path.is_dir() {
-        if matches!(explicit_backend, Some(Backend::Go)) {
-            let request = ExtractRequest::from_dir(path, package.map(str::to_owned));
-            return extract_go(&request).map_err(CliError::from);
+    match (path.is_dir(), package, explicit_backend) {
+        (true, pkg, Some(Backend::Go)) => {
+            let request = ExtractRequest::from_dir(path, pkg.map(str::to_owned));
+            extract_go(&request).map_err(CliError::from)
         }
-        return Err(CliError::DirectorySchemaUnsupported {
+        (true, _, _) => Err(CliError::DirectorySchemaUnsupported {
             path: path.display().to_string(),
-        });
+        }),
+        (false, Some(pkg), _) => Err(CliError::UnsupportedPackageFilter {
+            schema: path.display().to_string(),
+            package: pkg.to_owned(),
+        }),
+        (false, None, backend) => {
+            let raw = fs::read_to_string(path).map_err(|source| CliError::ReadFile {
+                path: path.display().to_string(),
+                source,
+            })?;
+            let request = ExtractRequest::from_source(path.display().to_string(), raw);
+            extract_request(&request, backend).map_err(CliError::from)
+        }
     }
-    let raw = fs::read_to_string(path).map_err(|source| CliError::ReadFile {
-        path: path.display().to_string(),
-        source,
-    })?;
-    let request = ExtractRequest::from_source(path.display().to_string(), raw);
-    extract_request(&request, explicit_backend).map_err(CliError::from)
 }
 
 fn extract_request(

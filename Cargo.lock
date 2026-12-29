@@ -513,6 +513,7 @@ dependencies = [
 name = "kyu-go"
 version = "0.0.0"
 dependencies = [
+ "ctl-fixture",
  "indoc",
  "kyu-ir",
  "rstest",

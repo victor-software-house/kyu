@@ -1,9 +1,11 @@
 //! Turns concrete `CUE` files into JSON (for `.cue` configs).
 
-use std::fmt::Write as _;
+use std::{collections::BTreeSet, fmt::Write as _};
 
 use rscue_core::{FileId, Span, Spanned as _, VecDiagnosticSink};
-use rscue_parser::{AstArena, Decl, DeclId, Expr, ExprId, FieldLabelKind, UnaryOp};
+use rscue_parser::{
+    AstArena, Decl, DeclId, Expr, ExprId, FieldConstraint, FieldLabelKind, UnaryOp,
+};
 
 use crate::{
     PureExtractError, collect_diagnostics,
@@ -53,34 +55,14 @@ fn write_decls_object(
 ) -> Result<(), PureExtractError> {
     out.push('{');
     let mut first = true;
+    let mut seen = BTreeSet::new();
     for &decl_id in decls {
         match arena.decl(decl_id) {
             Decl::Field(field_id) => {
                 let field = arena.field(*field_id);
-                let labels = arena.field_labels(field.labels);
-                let Some(first_label) = labels.first() else {
+                let Some(key) = resolve_concrete_key(file, arena, lines, field, &mut seen)? else {
                     continue;
                 };
-                if labels.len() != 1 {
-                    return Err(dynamic(file, lines, field.span, "nested shorthand label"));
-                }
-                let key = match first_label.kind {
-                    FieldLabelKind::Ident(ident) => arena.str(ident.name),
-                    FieldLabelKind::String(lit) => arena.str(lit.value),
-                    FieldLabelKind::Interpolation(_)
-                    | FieldLabelKind::Dynamic(_)
-                    | FieldLabelKind::Pattern(_) => {
-                        return Err(dynamic(
-                            file,
-                            lines,
-                            first_label.span,
-                            "dynamic field label",
-                        ));
-                    }
-                };
-                if key.starts_with('#') || key.starts_with('_') {
-                    continue;
-                }
                 if !first {
                     out.push(',');
                 }
@@ -112,6 +94,55 @@ fn write_decls_object(
     Ok(())
 }
 
+fn resolve_concrete_key<'a>(
+    file: &str,
+    arena: &'a AstArena,
+    lines: &LineIndex<'_>,
+    field: &rscue_parser::Field,
+    seen: &mut BTreeSet<&'a str>,
+) -> Result<Option<&'a str>, PureExtractError> {
+    let labels = arena.field_labels(field.labels);
+    let label = match labels {
+        [] => return Ok(None),
+        [only] => only,
+        _ => return Err(dynamic(file, lines, field.span, "nested shorthand label")),
+    };
+    if matches!(
+        label.constraint,
+        FieldConstraint::Optional | FieldConstraint::Required
+    ) {
+        return Err(dynamic(
+            file,
+            lines,
+            label.span,
+            "optional or required field constraint in concrete data",
+        ));
+    }
+    let key = match label.kind {
+        FieldLabelKind::Ident(ident) => arena.str(ident.name),
+        FieldLabelKind::String(lit) => arena.str(lit.value),
+        FieldLabelKind::Interpolation(_)
+        | FieldLabelKind::Dynamic(_)
+        | FieldLabelKind::Pattern(_) => {
+            return Err(dynamic(file, lines, label.span, "dynamic field label"));
+        }
+    };
+    if matches!(label.kind, FieldLabelKind::Ident(_))
+        && (key.starts_with('#') || key.starts_with('_'))
+    {
+        Ok(None)
+    } else if seen.insert(key) {
+        Ok(Some(key))
+    } else {
+        Err(dynamic(
+            file,
+            lines,
+            field.span,
+            "repeated field requires unification",
+        ))
+    }
+}
+
 fn write_expr(
     file: &str,
     arena: &AstArena,
@@ -139,7 +170,7 @@ fn write_expr(
             Ok(())
         }
         Expr::Float(lit) => {
-            out.push_str(&arena.str(lit.raw).replace('_', ""));
+            out.push_str(&normalize_json_float(arena.str(lit.raw)));
             Ok(())
         }
         Expr::String(lit) => {
@@ -209,11 +240,34 @@ fn write_negated_literal(
         }
         Expr::Float(lit) => {
             out.push('-');
-            out.push_str(&arena.str(lit.raw).replace('_', ""));
+            out.push_str(&normalize_json_float(arena.str(lit.raw)));
             Ok(())
         }
         _ => Err(dynamic(file, lines, span, "non-literal unary expression")),
     }
+}
+
+fn normalize_json_float(raw: &str) -> String {
+    let cleaned = raw.replace('_', "");
+    let (mantissa, exp_sep, exp) = cleaned.split_once('e').map_or_else(
+        || {
+            cleaned
+                .split_once('E')
+                .map_or((cleaned.as_str(), "", ""), |(m, e)| (m, "E", e))
+        },
+        |(m, e)| (m, "e", e),
+    );
+    let mut out = String::with_capacity(cleaned.len() + 2);
+    if mantissa.starts_with('.') {
+        out.push('0');
+    }
+    out.push_str(mantissa);
+    if mantissa.ends_with('.') {
+        out.push('0');
+    }
+    out.push_str(exp_sep);
+    out.push_str(exp);
+    out
 }
 
 fn write_json_string(raw: &str, out: &mut String) {

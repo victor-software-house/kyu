@@ -1,3 +1,5 @@
+mod edge_cases;
+
 use indoc::indoc;
 use insta::{Settings, assert_snapshot};
 use kyu_ir::{
@@ -174,8 +176,28 @@ fn lowers_struct_openness(#[case] src: &str, #[case] expected: StructOpenness) {
 }
 
 #[rstest]
+#[case::bool_scalar("#V: bool", Scalar::Bool, None, None)]
+#[case::string_scalar("#V: string", Scalar::String, None, None)]
+#[case::bytes_scalar("#V: bytes", Scalar::Bytes, None, None)]
+#[case::int_scalar("#V: int", Scalar::Int, None, None)]
+#[case::uint_scalar("#V: uint", Scalar::Uint, Some(0), None)]
+#[case::float_scalar("#V: float", Scalar::Float, None, None)]
+#[case::float32_scalar("#V: float32", Scalar::Float, None, None)]
+#[case::float64_scalar("#V: float64", Scalar::Float, None, None)]
+#[case::number_scalar("#V: number", Scalar::Number, None, None)]
 #[case::int8("#V: int8", Scalar::Int, Some(-128), Some(127))]
+#[case::int16("#V: int16", Scalar::Int, Some(-32_768), Some(32_767))]
+#[case::int32("#V: int32", Scalar::Int, Some(-2_147_483_648), Some(2_147_483_647))]
+#[case::int64(
+    "#V: int64",
+    Scalar::Int,
+    Some(i128::from(i64::MIN)),
+    Some(i128::from(i64::MAX))
+)]
+#[case::int128("#V: int128", Scalar::Int, Some(i128::MIN), Some(i128::MAX))]
+#[case::uint8("#V: uint8", Scalar::Uint, Some(0), Some(255))]
 #[case::uint16("#V: uint16", Scalar::Uint, Some(0), Some(65_535))]
+#[case::uint32("#V: uint32", Scalar::Uint, Some(0), Some(i128::from(u32::MAX)))]
 #[case::uint64("#V: uint64", Scalar::Uint, Some(0), Some(i128::from(u64::MAX)))]
 #[case::rune("#V: rune", Scalar::Uint, Some(0), Some(0x10_ffff))]
 #[case::uint128("#V: uint128", Scalar::Uint, Some(0), None)]
@@ -187,37 +209,64 @@ fn lowers_predeclared_bounded_integers(
 ) {
     let schema = PureExtractor::new()
         .extract_source("ints.cue", src)
-        .expect("predeclared int should lower");
+        .expect("predeclared scalar should lower");
     let root = schema.definition(&schema.roots[0]).expect("root exists");
     let Shape::Primitive {
         scalar,
-        numeric_bounds: Some(ref bounds),
+        ref numeric_bounds,
         string_rules: None,
     } = root.shape
     else {
-        panic!("expected bounded integer primitive");
+        panic!("expected primitive shape");
     };
     assert_eq!(scalar, expected_scalar);
-    assert_eq!(bounds.int_min.map(|b| b.limit), expected_min);
-    assert_eq!(bounds.int_max.map(|b| b.limit), expected_max);
+    assert_eq!(
+        numeric_bounds
+            .as_ref()
+            .and_then(|b| b.int_min.map(|m| m.limit)),
+        expected_min
+    );
+    assert_eq!(
+        numeric_bounds
+            .as_ref()
+            .and_then(|b| b.int_max.map(|m| m.limit)),
+        expected_max
+    );
 }
 
 #[rstest]
+#[case::null("#N: null", Literal::Null)]
 #[case::decimal("#N: 42_000", Literal::Int { number: 42_000 })]
 #[case::hex("#N: 0xFF", Literal::Int { number: 255 })]
 #[case::octal("#N: 0o755", Literal::Int { number: 493 })]
 #[case::binary("#N: 0b1010", Literal::Int { number: 10 })]
 #[case::si_k("#N: 1.5K", Literal::Int { number: 1_500 })]
+#[case::si_dot_half("#N: .5K", Literal::Int { number: 500 })]
+#[case::si_m("#N: 2M", Literal::Int { number: 2_000_000 })]
+#[case::si_g("#N: 1G", Literal::Int { number: 1_000_000_000 })]
+#[case::si_t("#N: 1T", Literal::Int { number: 1_000_000_000_000 })]
+#[case::si_p("#N: 1P", Literal::Int { number: 1_000_000_000_000_000 })]
 #[case::iec_ki("#N: 4Ki", Literal::Int { number: 4_096 })]
+#[case::iec_mi("#N: 2Mi", Literal::Int { number: 2_097_152 })]
+#[case::iec_gi("#N: 1Gi", Literal::Int { number: 1_073_741_824 })]
+#[case::iec_ti("#N: 1Ti", Literal::Int { number: 1_099_511_627_776 })]
+#[case::iec_pi("#N: 1Pi", Literal::Int { number: 1_125_899_906_842_624 })]
+#[case::positive_unary("#N: +7", Literal::Int { number: 7 })]
 #[case::negative("#N: -99", Literal::Int { number: -99 })]
+#[case::i128_min("#N: -170141183460469231731687303715884105728", Literal::Int { number: i128::MIN })]
 #[case::u128_large(
     "#N: 340282366920938463463374607431768211455",
     Literal::Uint { number: u128::MAX }
 )]
+#[case::float_pos("#N: 1_2.5", Literal::Float { decimal: String::from("12.5") })]
+#[case::float_neg("#N: -3.25", Literal::Float { decimal: String::from("-3.25") })]
+#[case::bool_true("#N: true", Literal::Bool { flag: true })]
+#[case::null_lit("#N: null", Literal::Null)]
+#[case::bytes_lit(r"#N: '\x01\x02'", Literal::Bytes { bytes: vec![1, 2] })]
 fn lowers_integer_literal_forms(#[case] src: &str, #[case] expected: Literal) {
     let schema = PureExtractor::new()
         .extract_source("literals.cue", src)
-        .expect("integer literal should lower");
+        .expect("literal should lower");
     let root = schema.definition(&schema.roots[0]).expect("root exists");
     assert_eq!(root.shape, Shape::Literal { literal: expected });
 }
@@ -247,6 +296,35 @@ fn unifies_base_definition_into_extending_struct() {
     assert_eq!(st.openness, StructOpenness::Closed);
     assert_eq!(st.embeddings, [SchemaId::new("net.#Base")]);
     assert_eq!(st.fields.len(), 3);
+
+    let port_def = schema
+        .definition(&st.fields[1].schema_id)
+        .expect("merged port definition exists");
+    let Shape::Primitive {
+        scalar: Scalar::Int,
+        numeric_bounds: Some(ref bounds),
+        string_rules: None,
+    } = port_def.shape
+    else {
+        panic!(
+            "expected merged int bounds for port, got {:?}",
+            port_def.shape
+        );
+    };
+    assert_eq!(
+        bounds.int_min,
+        Some(IntBound {
+            limit: 0,
+            edge: BoundEdge::Exclusive,
+        })
+    );
+    assert_eq!(
+        bounds.int_max,
+        Some(IntBound {
+            limit: 65_535,
+            edge: BoundEdge::Inclusive,
+        })
+    );
 }
 
 #[rstest]
@@ -292,18 +370,141 @@ fn lowers_tuples_with_optional_tail_and_shorthand_labels() {
     r#"{"preset":"bok","schemars":true,"targets":[{"name":"service","input":"schemas/service.cue","output":"src/generated.rs"}]}"#
 )]
 #[case::skips_defs_and_hidden_and_escapes(
-    indoc! {r#"
+    indoc! {r##"
         #HiddenDef: { a: int }
         _secret: 123
-        header: ["line\t1", "quote \"ok\""]
+        header: ["line\t1", "quote \"ok\"", "slash \\ end", "\u0007"]
         count: -42
+        ratio: -1.5
+        positive: +7
+        defaulted: (*true)
+        float_val: 2_5.5
         empty: null
-    "#},
-    r#"{"header":["line\t1","quote \"ok\""],"count":-42,"empty":null}"#
+        "quoted-key": false
+        "_quoted": 1
+        "#quoted": 2
+        dot_lead: .5
+        dot_trail: 1.
+        dot_exp: 1.e2
+        neg_lead: -.5
+        neg_trail: -1.
+    "##},
+    r##"{"header":["line\t1","quote \"ok\"","slash \\ end","\u0007"],"count":-42,"ratio":-1.5,"positive":7,"defaulted":true,"float_val":25.5,"empty":null,"quoted-key":false,"_quoted":1,"#quoted":2,"dot_lead":0.5,"dot_trail":1.0,"dot_exp":1.0e2,"neg_lead":-0.5,"neg_trail":-1.0}"##
 )]
 fn eval_concrete_json_renders_declarative_cue(#[case] src: &str, #[case] expected_json: &str) {
     let json = eval_concrete_json("kyu.cue", src).expect("concrete CUE should render to JSON");
     assert_eq!(json, expected_json);
+}
+
+#[rstest]
+#[case::import(indoc! {r#"
+    package cfg
+    import "strings"
+    a: "ok"
+"#})]
+#[case::let_binding(indoc! {"
+    let x = 1
+    a: x
+"})]
+#[case::ellipsis(indoc! {"
+    a: 1
+    ...
+"})]
+#[case::embedding("{ a: 1 }")]
+#[case::shorthand_label("a: b: 1")]
+#[case::dynamic_label("[string]: int")]
+#[case::open_list("a: [1, ...int]")]
+#[case::non_literal_neg("a: -foo")]
+#[case::dynamic_expr("a: foo")]
+#[case::duplicate_field(indoc! {"
+    a: { x: 1 }
+    a: { y: 2 }
+"})]
+#[case::optional_field("schemars?: true")]
+#[case::required_field(r#"preset!: "bok""#)]
+fn eval_concrete_json_rejects_dynamic_constructs(#[case] src: &str) {
+    let err = eval_concrete_json("cfg.cue", src)
+        .expect_err("dynamic CUE data must fail concrete evaluation");
+    assert_eq!(err.code(), "kyu.pure.unsupported_dynamic");
+    assert!(err.span().is_some());
+}
+
+#[rstest]
+#[case::neg_regex(r#"#S: string & !~"^bad""#)]
+#[case::float_bounds("#F: float & >=-1.5 & <10.5")]
+#[case::int_tighten_min_max("#I: int & >=1 & >1 & >0 & <=10 & <10 & <20")]
+#[case::int_tighten_reverse("#I: int & >5 & >=1 & <10 & <=20")]
+#[case::neg_int_bound("#I: int & >=-10 & <=-1")]
+#[case::scalar_unify_pairs(indoc! {r#"
+    #U: {
+        b: bool & bool
+        n: null & null
+        s: string & string & !="" & =~"^[a-z]+$"
+        raw: bytes & bytes
+        u: uint & int & number
+        f: float & number
+        num: number & number
+        lit_prim: 5 & int
+        prim_lit: int & 5
+    }
+"#})]
+#[case::disj_reverse_defaults(indoc! {"
+    #D: {
+        opt_rev: string | null
+        def_rev: int | *42
+        open_postfix: ({ a: int })...
+        open_list_any: [...]
+    }
+"})]
+fn lowers_bounds_unification_and_reverse_disjunctions(#[case] src: &str) {
+    let schema = PureExtractor::new()
+        .extract_source("rules.cue", src)
+        .expect("declarative bounds and unification should lower");
+    assert_eq!(schema.roots.len(), 1);
+}
+
+#[rstest]
+#[case::selector("#A: foo.bar")]
+#[case::index("#A: foo[0]")]
+#[case::slice("#A: foo[0:1]")]
+#[case::binary_add("#A: 1 + 2")]
+#[case::alias("#A: x = 1")]
+#[case::bool_not("#A: !true")]
+#[case::non_literal_neg("#A: -foo")]
+#[case::general_not_equal("#A: !=1")]
+#[case::non_string_regex("#A: =~123")]
+#[case::non_literal_bound("#A: >foo")]
+#[case::non_literal_neg_bound("#A: >-foo")]
+#[case::unresolved_ident("#A: unknown_ref")]
+#[case::incompatible_scalars("#A: string & int")]
+#[case::complex_unify("#A: [...int] & string")]
+#[case::top_embedding("{ a: int }")]
+#[case::struct_let("#A: { let x = 1, a: int }")]
+#[case::struct_dynamic_embedding("#A: { (1 + 2) }")]
+#[case::dynamic_pattern_key("#A: { [123]: int }")]
+#[case::dynamic_pattern_regex("#A: { [=~123]: int }")]
+#[case::repeated_top_def(indoc! {"
+    #A: { a: int }
+    #A: { b: string }
+"})]
+#[case::repeated_top_field(indoc! {"
+    a: 1
+    a: 2
+"})]
+#[case::repeated_struct_field("#A: { a: int, a: >0 }")]
+#[case::postfix_ellipsis_on_ref(indoc! {"
+    #A: { a: int }
+    #B: #A...
+"})]
+#[case::literal_type_mismatch(r#"#A: "abc" & int"#)]
+#[case::literal_bound_mismatch("#A: 5 & >10")]
+#[case::literal_regex_unknown(r#"#A: "abc" & =~"^[a-z]+$""#)]
+fn rejects_additional_dynamic_forms(#[case] src: &str) {
+    let err = PureExtractor::new()
+        .extract_source("dyn_more.cue", src)
+        .expect_err("dynamic form must be rejected in pure mode");
+    assert_eq!(err.code(), "kyu.pure.unsupported_dynamic");
+    assert!(err.span().is_some());
 }
 
 #[rstest]

@@ -49,6 +49,9 @@ func Source(ctx context.Context, file, source string) (ir.Schema, error) {
 
 	cctx := cuecontext.New()
 	val := cctx.BuildFile(parsed)
+	if err := checkDeadline(ctx); err != nil {
+		return ir.Schema{}, err
+	}
 	if err := val.Err(); err != nil {
 		return ir.Schema{}, cueErr("kyu.go.eval_error", err)
 	}
@@ -90,6 +93,9 @@ func Dir(ctx context.Context, dir, pkg string) (ir.Schema, error) {
 	if err != nil {
 		return ir.Schema{}, err
 	}
+	if err := checkDeadline(ctx); err != nil {
+		return ir.Schema{}, err
+	}
 
 	l := newLowerer(ctx, inst.PkgName, cueModuleVersion())
 	if inst.Module != "" {
@@ -121,12 +127,21 @@ func EvalJSON(ctx context.Context, file, source, dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := checkDeadline(ctx); err != nil {
+		return "", err
+	}
 	if err := val.Validate(cue.Concrete(true)); err != nil {
 		return "", cueErr("kyu.go.eval_error", err)
+	}
+	if err := checkDeadline(ctx); err != nil {
+		return "", err
 	}
 	encoded, err := val.MarshalJSON()
 	if err != nil {
 		return "", cueErr("kyu.go.eval_error", err)
+	}
+	if err := checkDeadline(ctx); err != nil {
+		return "", err
 	}
 	return string(encoded), nil
 }
@@ -141,6 +156,9 @@ func Vet(ctx context.Context, req *VetRequest) error {
 	if err != nil {
 		return err
 	}
+	if err := checkDeadline(ctx); err != nil {
+		return err
+	}
 
 	if req.Definition != "" {
 		schemaVal = schemaVal.LookupPath(cue.ParsePath(req.Definition))
@@ -153,15 +171,21 @@ func Vet(ctx context.Context, req *VetRequest) error {
 	}
 
 	payloadVal := cctx.CompileString(req.PayloadJSON, cue.Filename("payload.json"))
+	if err := checkDeadline(ctx); err != nil {
+		return err
+	}
 	if err := payloadVal.Err(); err != nil {
 		return cueErr("kyu.go.vet_error", err)
 	}
 
 	unified := schemaVal.Unify(payloadVal)
+	if err := checkDeadline(ctx); err != nil {
+		return err
+	}
 	if err := unified.Validate(cue.Concrete(true)); err != nil {
 		return cueErr("kyu.go.vet_error", err)
 	}
-	return nil
+	return checkDeadline(ctx)
 }
 
 func loadOrCompile(cctx *cue.Context, dir, pkg, file, defaultFile, source string) (cue.Value, error) {

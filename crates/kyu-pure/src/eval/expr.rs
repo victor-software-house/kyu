@@ -6,7 +6,7 @@ use kyu_ir::{
 use rscue_core::Span;
 use rscue_parser::{BinaryOp, Expr, ExprId, PostfixOp, UnaryOp};
 
-use super::{LoweredExpr, PureLowerer, StructDefault};
+use super::{CollapseMode, LoweredExpr, PureLowerer, StructDefault};
 use crate::{
     PureExtractError,
     literal::{Sign, parse_signed_int, parse_unsigned_int, predeclared_scalar},
@@ -19,8 +19,10 @@ impl PureLowerer<'_> {
         path_id: &SchemaId,
         expr_id: ExprId,
         struct_default: StructDefault,
+        collapse_mode: CollapseMode,
         extra_attrs: &mut Vec<RawAttribute>,
     ) -> Result<LoweredExpr, PureExtractError> {
+        self.check_deadline()?;
         #[expect(
             clippy::wildcard_enum_match_arm,
             reason = "remaining AST variants are handled by reject_unsupported_expr"
@@ -50,43 +52,52 @@ impl PureLowerer<'_> {
                 },
             })),
             Expr::Paren { inner, span: _ } => {
-                self.lower_expr(path_id, *inner, struct_default, extra_attrs)
+                self.lower_expr(path_id, *inner, struct_default, collapse_mode, extra_attrs)
             }
             Expr::Struct(st) => self.lower_struct(path_id, st, struct_default, extra_attrs),
-            Expr::List(list) => self.lower_list(path_id, list),
+            Expr::List(list) => self.lower_list(path_id, list, struct_default),
             Expr::Unary {
                 op,
                 expr,
                 op_span: _,
                 span,
-            } => self.lower_unary(path_id, *op, *expr, *span, struct_default, extra_attrs),
+            } => self.lower_unary(
+                path_id,
+                *op,
+                *expr,
+                *span,
+                struct_default,
+                collapse_mode,
+                extra_attrs,
+            ),
             Expr::Binary {
                 op: BinaryOp::And,
                 lhs,
                 rhs,
                 op_span: _,
                 span,
-            } => self.lower_conjunction(path_id, *lhs, *rhs, *span, struct_default, extra_attrs),
+            } => self.lower_conjunction(
+                path_id,
+                *lhs,
+                *rhs,
+                *span,
+                struct_default,
+                collapse_mode,
+                extra_attrs,
+            ),
             Expr::Binary {
                 op: BinaryOp::Or,
                 lhs,
                 rhs,
                 op_span: _,
                 span,
-            } => self.lower_disjunction(path_id, *lhs, *rhs, *span, struct_default),
+            } => self.lower_disjunction(path_id, *lhs, *rhs, *span, struct_default, collapse_mode),
             Expr::Postfix {
                 op: PostfixOp::Ellipsis,
                 expr,
                 op_span: _,
-                span: _,
-            } => {
-                let mut inner =
-                    self.lower_expr(path_id, *expr, StructDefault::Open, extra_attrs)?;
-                if let Shape::Struct(ref mut st) = inner.shape {
-                    st.openness = StructOpenness::Open;
-                }
-                Ok(inner)
-            }
+                span,
+            } => self.lower_postfix_ellipsis(path_id, *expr, *span, collapse_mode, extra_attrs),
             Expr::Call {
                 func,
                 args,
@@ -97,9 +108,34 @@ impl PureLowerer<'_> {
                 *func,
                 self.arena.expr_list(*args),
                 *span,
+                struct_default,
+                collapse_mode,
                 extra_attrs,
             ),
             other => self.reject_unsupported_expr(other),
+        }
+    }
+
+    fn lower_postfix_ellipsis(
+        &mut self,
+        path_id: &SchemaId,
+        expr: ExprId,
+        span: Span,
+        collapse_mode: CollapseMode,
+        extra_attrs: &mut Vec<RawAttribute>,
+    ) -> Result<LoweredExpr, PureExtractError> {
+        let mut inner = self.lower_expr(
+            path_id,
+            expr,
+            StructDefault::Open,
+            collapse_mode,
+            extra_attrs,
+        )?;
+        if let Shape::Struct(ref mut st) = inner.shape {
+            st.openness = StructOpenness::Open;
+            Ok(inner)
+        } else {
+            Err(self.dynamic(span, "postfix `...` on a non-struct operand"))
         }
     }
 
@@ -219,6 +255,10 @@ impl PureLowerer<'_> {
         }))
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors unary AST fields plus lowering mode context"
+    )]
     fn lower_unary(
         &mut self,
         path_id: &SchemaId,
@@ -226,14 +266,26 @@ impl PureLowerer<'_> {
         inner_id: ExprId,
         span: Span,
         struct_default: StructDefault,
+        collapse_mode: CollapseMode,
         extra_attrs: &mut Vec<RawAttribute>,
     ) -> Result<LoweredExpr, PureExtractError> {
         match op {
-            UnaryOp::Plus => self.lower_expr(path_id, inner_id, struct_default, extra_attrs),
+            UnaryOp::Plus => self.lower_expr(
+                path_id,
+                inner_id,
+                struct_default,
+                collapse_mode,
+                extra_attrs,
+            ),
             UnaryOp::Neg => self.lower_neg_unary(inner_id, span),
             UnaryOp::Default => {
-                let mut lowered =
-                    self.lower_expr(path_id, inner_id, struct_default, extra_attrs)?;
+                let mut lowered = self.lower_expr(
+                    path_id,
+                    inner_id,
+                    struct_default,
+                    collapse_mode,
+                    extra_attrs,
+                )?;
                 if let Shape::Literal { ref literal } = lowered.shape {
                     lowered.default_literal = Some(literal.clone());
                 }
@@ -393,12 +445,18 @@ impl PureLowerer<'_> {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "call lowering forwards scope and collapse mode to close()"
+    )]
     fn lower_call(
         &mut self,
         path_id: &SchemaId,
         func: ExprId,
         args: &[ExprId],
         span: Span,
+        struct_default: StructDefault,
+        collapse_mode: CollapseMode,
         extra_attrs: &mut Vec<RawAttribute>,
     ) -> Result<LoweredExpr, PureExtractError> {
         if let Expr::Ident(ident) = self.arena.expr(func)
@@ -406,9 +464,13 @@ impl PureLowerer<'_> {
             && let [only] = args
         {
             let mut lowered =
-                self.lower_expr(path_id, *only, StructDefault::Closed, extra_attrs)?;
+                self.lower_expr(path_id, *only, struct_default, collapse_mode, extra_attrs)?;
             if let Shape::Struct(ref mut st) = lowered.shape {
-                st.openness = StructOpenness::Closed;
+                st.openness = if st.patterns.is_empty() {
+                    StructOpenness::Closed
+                } else {
+                    StructOpenness::ClosedWithPattern
+                };
             }
             return Ok(lowered);
         }

@@ -1,3 +1,5 @@
+#[cfg(not(kyu_go_stub))]
+use ctl_fixture::{fixtures, suite};
 use indoc::indoc;
 #[cfg(not(kyu_go_stub))]
 use kyu_ir::{DisjunctionForm, SchemaId, Shape, StructOpenness};
@@ -140,4 +142,71 @@ fn vet_validates_json_payloads_against_cue_schema(
             assert_eq!(err.code(), "kyu.go.vet_error");
         }
     }
+}
+
+#[cfg(not(kyu_go_stub))]
+#[rstest]
+fn extract_dir_loads_multi_file_cue_package() {
+    let tree = fixtures!("pkg_dir");
+    let suite = suite!();
+    let root = suite.scenario("multi").seed(&tree);
+
+    let schema = GoExtractor::new()
+        .extract_dir(root.path(), Some("demo"))
+        .expect("Go extractor should load multi-file directory");
+    assert!(schema.definition(&SchemaId::new("demo.#Svc")).is_some());
+}
+
+#[cfg(not(kyu_go_stub))]
+#[rstest]
+fn reports_parse_error_with_span_and_eval_json_errors() {
+    let err = GoExtractor::new()
+        .extract_source("broken.cue", "#Bad: { port:")
+        .expect_err("broken syntax must fail");
+    assert_eq!(err.code(), "kyu.go.parse_error");
+    assert!(err.span().is_some());
+
+    let eval_err = GoExtractor::new()
+        .eval_json("nonconcrete.cue", "port: int")
+        .expect_err("non-concrete CUE must fail eval_json");
+    assert_eq!(eval_err.code(), "kyu.go.eval_error");
+}
+
+#[cfg(all(feature = "vet", not(kyu_go_stub)))]
+#[rstest]
+fn vet_rejects_non_utf8_and_missing_definition() {
+    let bad_utf8 = VetRequest::from_source("a.cue", "#A: { x: int }", vec![0xff, 0xfe]);
+    let err = GoExtractor::new()
+        .vet(&bad_utf8)
+        .expect_err("non-utf8 payload must fail");
+    assert_eq!(err.code(), "kyu.go.vet_error");
+    assert_eq!(err.span(), None);
+
+    let missing_def = VetRequest::from_source("a.cue", "#A: { x: int }", br#"{"x":1}"#.to_vec())
+        .with_definition("#Missing");
+    let err = GoExtractor::new()
+        .vet(&missing_def)
+        .expect_err("missing definition must fail");
+    assert_eq!(err.code(), "kyu.go.vet_error");
+}
+
+#[rstest]
+#[case::unavailable(
+    GoExtractError::Unavailable { reason: "stub" },
+    "kyu.go.unavailable"
+)]
+#[case::timeout(
+    GoExtractError::Timeout { deadline: Duration::from_secs(1) },
+    "kyu.extract.timeout"
+)]
+#[case::bridge(
+    GoExtractError::Bridge { message: String::from("broken") },
+    "kyu.go.bridge_error"
+)]
+fn error_code_and_span_cover_all_variants(
+    #[case] err: GoExtractError,
+    #[case] expected_code: &str,
+) {
+    assert_eq!(err.code(), expected_code);
+    assert_eq!(err.span(), None);
 }

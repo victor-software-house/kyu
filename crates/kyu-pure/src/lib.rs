@@ -11,6 +11,7 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod concrete;
+mod decimal;
 mod eval;
 mod literal;
 mod span;
@@ -164,7 +165,8 @@ impl PureExtractor {
         self.check_deadline(file, started)?;
 
         let non_errors = collect_diagnostics(file, source, sink.into_diagnostics())?;
-        let mut schema = PureLowerer::lower_file(file, source, &parsed, &arena)?;
+        let mut schema =
+            PureLowerer::lower_file(file, source, &parsed, &arena, started, self.limits.deadline)?;
         schema.diagnostics.extend(non_errors);
 
         if source.trim().is_empty() {

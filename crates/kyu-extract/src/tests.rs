@@ -1,9 +1,11 @@
+#[cfg(all(feature = "pure", feature = "go"))]
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 #[cfg(any(feature = "pure", feature = "go"))]
 use indoc::indoc;
 #[cfg(all(feature = "pure", feature = "go"))]
-use kyu_ir::{DisjunctionForm, Shape};
+use kyu_ir::{DisjunctionForm, SchemaId, Shape};
 use rstest::rstest;
 
 use super::*;
@@ -63,6 +65,21 @@ fn pure_extractor_rejects_directory_loading_with_dynamic_code() {
 #[case::string_enum(r#"#Format: *"json" | "yaml" | "toml""#)]
 #[case::tagged_union(r#"#Event: { kind: "open", id: int } | { kind: "close", code: int }"#)]
 #[case::untagged_union("#Shape: { r: number } | { w: number, h: number }")]
+#[case::null_defaults_and_quoted_id(indoc! {r#"
+    #Node: {
+        "_id": string
+        a: *null | string
+        b: string | *null
+        next?: #Node
+        parent?: null | #Node
+    }
+"#})]
+#[case::forward_tagged_union(indoc! {r#"
+    #Event: #Start | #Stop
+    #Start: { kind: "start", id: int }
+    #Stop: { kind: "stop", code: int }
+"#})]
+#[case::tightened_float_bounds("#Range: >=1.5 & >=0.5 & <=10.5 & <=2.5")]
 fn pure_and_go_frontends_achieve_ir_parity_on_declarative_schemas(#[case] src: &str) {
     let req = ExtractRequest::from_source("parity.cue", src);
     let pure_schema = PureExtractor::new()
@@ -79,17 +96,39 @@ fn pure_and_go_frontends_achieve_ir_parity_on_declarative_schemas(#[case] src: &
 fn assert_parity(pure: &Schema, go: &Schema) {
     assert_eq!(pure.ir_version, go.ir_version);
     assert_eq!(pure.roots, go.roots);
+    let mut visited = BTreeSet::new();
     for root_id in &pure.roots {
-        let p_def = pure.definition(root_id).expect("pure root exists");
-        let g_def = go.definition(root_id).expect("go root exists");
-        assert_eq!(p_def.rust_stem, g_def.rust_stem);
-        assert_eq!(p_def.docs, g_def.docs);
-        assert_shape_parity(pure, go, &p_def.shape, &g_def.shape);
+        assert_def_parity(pure, go, root_id, root_id, &mut visited);
     }
 }
 
 #[cfg(all(feature = "pure", feature = "go"))]
-fn assert_shape_parity(pure: &Schema, go: &Schema, lhs: &Shape, rhs: &Shape) {
+fn assert_def_parity(
+    pure: &Schema,
+    go: &Schema,
+    lhs_id: &SchemaId,
+    rhs_id: &SchemaId,
+    visited: &mut BTreeSet<SchemaId>,
+) {
+    if !visited.insert(lhs_id.clone()) {
+        assert_eq!(lhs_id, rhs_id);
+        return;
+    }
+    let p_def = pure.definition(lhs_id).expect("pure def exists");
+    let g_def = go.definition(rhs_id).expect("go def exists");
+    assert_eq!(p_def.rust_stem, g_def.rust_stem);
+    assert_eq!(p_def.docs, g_def.docs);
+    assert_shape_parity(pure, go, &p_def.shape, &g_def.shape, visited);
+}
+
+#[cfg(all(feature = "pure", feature = "go"))]
+fn assert_shape_parity(
+    pure: &Schema,
+    go: &Schema,
+    lhs: &Shape,
+    rhs: &Shape,
+    visited: &mut BTreeSet<SchemaId>,
+) {
     match (lhs, rhs) {
         (Shape::Struct(a), Shape::Struct(b)) => {
             assert_eq!(a.openness, b.openness);
@@ -101,9 +140,7 @@ fn assert_shape_parity(pure: &Schema, go: &Schema, lhs: &Shape, rhs: &Shape) {
                 assert_eq!(fa.nullable, fb.nullable);
                 assert_eq!(fa.default_literal, fb.default_literal);
                 assert_eq!(fa.docs, fb.docs);
-                let sa = pure.definition(&fa.schema_id).expect("pure field schema");
-                let sb = go.definition(&fb.schema_id).expect("go field schema");
-                assert_shape_parity(pure, go, &sa.shape, &sb.shape);
+                assert_def_parity(pure, go, &fa.schema_id, &fb.schema_id, visited);
             }
         }
         (Shape::Disjunction(a), Shape::Disjunction(b)) => {
@@ -134,15 +171,11 @@ fn assert_shape_parity(pure: &Schema, go: &Schema, lhs: &Shape, rhs: &Shape) {
             assert_eq!(sra, srb);
         }
         (Shape::List(a), Shape::List(b)) => {
-            let ea = pure.definition(&a.element).expect("pure list elem");
-            let eb = go.definition(&b.element).expect("go list elem");
-            assert_shape_parity(pure, go, &ea.shape, &eb.shape);
+            assert_def_parity(pure, go, &a.element, &b.element, visited);
         }
         (Shape::Map(a), Shape::Map(b)) => {
             assert_eq!(a.key_pattern, b.key_pattern);
-            let ea = pure.definition(&a.entry_schema).expect("pure map entry");
-            let eb = go.definition(&b.entry_schema).expect("go map entry");
-            assert_shape_parity(pure, go, &ea.shape, &eb.shape);
+            assert_def_parity(pure, go, &a.entry_schema, &b.entry_schema, visited);
         }
         (a, b) => assert_eq!(a, b),
     }

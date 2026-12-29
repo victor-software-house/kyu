@@ -1,0 +1,6 @@
+backend = "go"
+
+[[targets]]
+schema = "a/service.cue"
+package = "wrong"
+out_dir = "generated"

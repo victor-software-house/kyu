@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -122,6 +123,119 @@ func TestExtractSource(t *testing.T) {
 		}
 		if diff := cmp.Diff(wantRules, prim.StringRules); diff != "" {
 			t.Fatalf("StringRules mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("recursive definition emits ref without overflowing", func(t *testing.T) {
+		t.Parallel()
+		src := heredoc.Doc(`
+			package tree
+			#Node: {
+				value: string
+				next?: #Node
+				parent?: null | #Node
+			}
+		`)
+		schema, err := extract.Source(t.Context(), "tree.cue", src)
+		if err != nil {
+			t.Fatalf("Source failed on recursive definition: %v", err)
+		}
+		def, ok := schema.Definitions["tree.#Node"]
+		if !ok {
+			t.Fatalf("missing tree.#Node")
+		}
+		st, ok := def.Shape.(ir.StructShape)
+		if !ok {
+			t.Fatalf("expected StructShape, got %T", def.Shape)
+		}
+		if len(st.Fields) != 3 {
+			t.Fatalf("len(fields) = %d, want 3", len(st.Fields))
+		}
+		if st.Fields[1].SchemaID != "tree.#Node" {
+			t.Fatalf("next.SchemaID = %q, want %q", st.Fields[1].SchemaID, "tree.#Node")
+		}
+		if st.Fields[2].SchemaID != "tree.#Node" || !st.Fields[2].Nullable {
+			t.Fatalf("parent = %+v, want SchemaID=tree.#Node Nullable=true", st.Fields[2])
+		}
+	})
+
+	t.Run("emits warning diagnostic for unsupported conjunction constraint", func(t *testing.T) {
+		t.Parallel()
+		src := heredoc.Doc(`
+			#Port: int & >=0 & !=5
+		`)
+		schema, err := extract.Source(t.Context(), "port.cue", src)
+		if err != nil {
+			t.Fatalf("Source failed: %v", err)
+		}
+		found := false
+		for _, diag := range schema.Diagnostics {
+			if diag.Code == "kyu.go.unsupported_constraint" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected kyu.go.unsupported_constraint diagnostic, got %+v", schema.Diagnostics)
+		}
+	})
+
+	t.Run("null default, quoted underscore fields, and float tightening", func(t *testing.T) {
+		t.Parallel()
+		src := heredoc.Doc(`
+			#Cfg: {
+				a: *null | string
+				b: string | *null
+				c: *"auto" | int
+				"_id": string
+				_hidden: string
+				ratio: >=1.5 & >=0.5 & <=10.5 & <=2.5
+				whole: int & >=0.5
+			}
+			#TopNullable: null | string
+			#Event: #Start | #Stop
+			#Start: { kind: "start", id: int }
+			#Stop: { kind: "stop", code: int }
+		`)
+		schema, err := extract.Source(t.Context(), "edge.cue", src)
+		if err != nil {
+			t.Fatalf("Source failed: %v", err)
+		}
+		cfg, ok := schema.Definitions["#Cfg"].Shape.(ir.StructShape)
+		if !ok {
+			t.Fatalf("#Cfg shape = %T, want ir.StructShape", schema.Definitions["#Cfg"].Shape)
+		}
+		if len(cfg.Fields) != 6 {
+			t.Fatalf("len(fields) = %d, want 6 (hidden skipped, quoted _id kept)", len(cfg.Fields))
+		}
+		if !cfg.Fields[0].Nullable || cfg.Fields[0].DefaultLiteral == nil {
+			t.Fatalf("field a = %+v, want nullable=true and null default", cfg.Fields[0])
+		}
+		if !cfg.Fields[1].Nullable || cfg.Fields[1].DefaultLiteral == nil {
+			t.Fatalf("field b = %+v, want nullable=true and null default", cfg.Fields[1])
+		}
+		cDef := schema.Definitions[cfg.Fields[2].SchemaID]
+		if _, ok := cDef.Shape.(ir.DisjunctionShape); !ok {
+			t.Fatalf("field c (*\"auto\" | int) should stay DisjunctionShape, got %T", cDef.Shape)
+		}
+		if cfg.Fields[3].Name != "_id" {
+			t.Fatalf("expected quoted _id field, got %q", cfg.Fields[3].Name)
+		}
+		ratioPrim, ok := schema.Definitions[cfg.Fields[4].SchemaID].Shape.(ir.PrimitiveShape)
+		if !ok || ratioPrim.NumericBounds == nil || ratioPrim.NumericBounds.FloatMin.Limit != "1.5" || ratioPrim.NumericBounds.FloatMax.Limit != "2.5" {
+			t.Fatalf("float bounds not tightened: %+v", schema.Definitions[cfg.Fields[4].SchemaID].Shape)
+		}
+		wholePrim, ok := schema.Definitions[cfg.Fields[5].SchemaID].Shape.(ir.PrimitiveShape)
+		if !ok || wholePrim.Scalar != ir.ScalarInt {
+			t.Fatalf("int & >=0.5 shape = %#v, want ScalarInt", schema.Definitions[cfg.Fields[5].SchemaID].Shape)
+		}
+		topNull := schema.Definitions["#TopNullable"].Shape
+		if disj, ok := topNull.(ir.DisjunctionShape); !ok || disj.Form != ir.FormNullable {
+			t.Fatalf("#TopNullable should stay nullable DisjunctionShape, got %#v", topNull)
+		}
+		ev := schema.Definitions["#Event"].Shape
+		if disj, ok := ev.(ir.DisjunctionShape); !ok || disj.Form != ir.FormTaggedStruct || disj.TagField != "kind" {
+			t.Fatalf("forward #Event should classify as tagged_struct(kind), got %#v", ev)
 		}
 	})
 
@@ -328,6 +442,30 @@ func TestDispatchBoundsAndErrors(t *testing.T) {
 		}
 		if resp.OK || resp.Error == nil || resp.Error.Code != "kyu.go.panic" {
 			t.Fatalf("unexpected panic response: %+v", resp)
+		}
+	})
+
+	t.Run("clamps max uint64 deadline without overflowing", func(t *testing.T) {
+		t.Parallel()
+		reqBytes, err := json.Marshal(extract.Request{
+			Mode:       extract.ModeExtractSource,
+			File:       "max.cue",
+			Source:     `#A: { x: int }`,
+			DeadlineMS: math.MaxUint64,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := extract.Dispatch(reqBytes)
+		var resp struct {
+			OK    bool               `json:"ok"`
+			Error *extract.ErrorBody `json:"error"`
+		}
+		if err := json.Unmarshal(out, &resp); err != nil {
+			t.Fatalf("unmarshal response: %v", err)
+		}
+		if !resp.OK {
+			t.Fatalf("expected OK with MaxUint64 deadline, got error: %+v", resp.Error)
 		}
 	})
 

@@ -21,19 +21,56 @@ func mergeNumericBounds(left, right *ir.NumericBounds) *ir.NumericBounds {
 	if right == nil {
 		return left
 	}
-	out := &ir.NumericBounds{
+	return &ir.NumericBounds{
 		IntMin:   tightenIntMin(left.IntMin, right.IntMin),
 		IntMax:   tightenIntMax(left.IntMax, right.IntMax),
-		FloatMin: right.FloatMin,
-		FloatMax: right.FloatMax,
+		FloatMin: tightenFloatMin(left.FloatMin, right.FloatMin),
+		FloatMax: tightenFloatMax(left.FloatMax, right.FloatMax),
 	}
-	if out.FloatMin == nil {
-		out.FloatMin = left.FloatMin
+}
+
+func tightenFloatMin(a, b *ir.FloatBound) *ir.FloatBound {
+	if a == nil {
+		return b
 	}
-	if out.FloatMax == nil {
-		out.FloatMax = left.FloatMax
+	if b == nil {
+		return a
 	}
-	return out
+	av, aOK := new(big.Rat).SetString(a.Limit)
+	bv, bOK := new(big.Rat).SetString(b.Limit)
+	if !aOK || !bOK {
+		return b
+	}
+	switch av.Cmp(bv) {
+	case 1:
+		return a
+	case -1:
+		return b
+	default:
+		return &ir.FloatBound{Limit: a.Limit, Edge: stricterEdge(a.Edge, b.Edge)}
+	}
+}
+
+func tightenFloatMax(a, b *ir.FloatBound) *ir.FloatBound {
+	if a == nil {
+		return b
+	}
+	if b == nil {
+		return a
+	}
+	av, aOK := new(big.Rat).SetString(a.Limit)
+	bv, bOK := new(big.Rat).SetString(b.Limit)
+	if !aOK || !bOK {
+		return b
+	}
+	switch av.Cmp(bv) {
+	case -1:
+		return a
+	case 1:
+		return b
+	default:
+		return &ir.FloatBound{Limit: a.Limit, Edge: stricterEdge(a.Edge, b.Edge)}
+	}
 }
 
 func tightenIntMin(a, b *ir.IntBound) *ir.IntBound {
@@ -140,11 +177,11 @@ func classifyDisjunction(branches []ir.DisjunctionBranch, defs map[string]ir.Def
 	}
 	structs := make([]ir.StructShape, 0, len(branches))
 	for _, b := range branches {
-		def, ok := defs[b.SchemaID]
+		shape, ok := resolveShape(b.SchemaID, defs)
 		if !ok {
 			continue
 		}
-		if st, ok := def.Shape.(ir.StructShape); ok {
+		if st, ok := shape.(ir.StructShape); ok {
 			structs = append(structs, st)
 		}
 	}
@@ -157,15 +194,35 @@ func classifyDisjunction(branches []ir.DisjunctionBranch, defs map[string]ir.Def
 	return ir.FormMixed, ""
 }
 
+func resolveShape(id string, defs map[string]ir.Definition) (ir.Shape, bool) {
+	seen := make(map[string]struct{}, 4)
+	cur := id
+	for {
+		if _, dup := seen[cur]; dup {
+			return nil, false
+		}
+		seen[cur] = struct{}{}
+		def, ok := defs[cur]
+		if !ok {
+			return nil, false
+		}
+		ref, isRef := def.Shape.(ir.RefShape)
+		if !isRef {
+			return def.Shape, true
+		}
+		cur = ref.Target
+	}
+}
+
 func isNullBranch(b *ir.DisjunctionBranch, defs map[string]ir.Definition) bool {
 	if _, ok := b.Literal.(ir.NullLiteral); ok {
 		return true
 	}
-	def, ok := defs[b.SchemaID]
+	shape, ok := resolveShape(b.SchemaID, defs)
 	if !ok {
 		return false
 	}
-	switch s := def.Shape.(type) {
+	switch s := shape.(type) {
 	case ir.LiteralShape:
 		_, isNull := s.Literal.(ir.NullLiteral)
 		return isNull

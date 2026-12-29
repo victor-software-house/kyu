@@ -26,6 +26,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+ctl-fixture.workspace = true
 indoc.workspace = true
 rstest.workspace = true
 

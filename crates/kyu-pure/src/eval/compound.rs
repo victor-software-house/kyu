@@ -1,5 +1,7 @@
 //! Lowers struct, list, tuple, `&`, and `|` forms for `kyu-pure`.
 
+use std::collections::BTreeSet;
+
 use kyu_ir::{
     Definition, DisjunctionBranch, DisjunctionShape, ListRules, ListShape, MapShape,
     PatternConstraint, RawAttribute, SchemaId, Shape, StructField, StructOpenness, StructShape,
@@ -11,69 +13,16 @@ use rscue_parser::{
     FieldLabelKind, ListLit, StructLit, UnaryOp,
 };
 
-use super::{LoweredExpr, PureLowerer, StructDefault, extract_deprecated, is_null_shape};
+use super::{
+    CollapseMode, LoweredExpr, PureLowerer, StructDefault, extract_deprecated, is_null_shape,
+};
 use crate::{
     PureExtractError,
     literal::to_rust_stem,
-    unify::{classify_disjunction, unify_shapes},
+    unify::{LiteralFit, check_literal_against_shape, classify_disjunction},
 };
 
 impl PureLowerer<'_> {
-    pub(super) fn lower_conjunction(
-        &mut self,
-        path_id: &SchemaId,
-        lhs: ExprId,
-        rhs: ExprId,
-        span: Span,
-        struct_default: StructDefault,
-        extra_attrs: &mut Vec<RawAttribute>,
-    ) -> Result<LoweredExpr, PureExtractError> {
-        let mut terms = Vec::new();
-        self.flatten_binary(BinaryOp::And, lhs, &mut terms);
-        self.flatten_binary(BinaryOp::And, rhs, &mut terms);
-
-        let mut acc = LoweredExpr::plain(Shape::Any);
-        for term in terms {
-            let mut next = self.lower_expr(path_id, term, struct_default, extra_attrs)?;
-            if let Shape::Ref { ref target } = next.shape {
-                let short = target
-                    .as_str()
-                    .rsplit_once('.')
-                    .map_or(target.as_str(), |(_, tail)| tail)
-                    .to_owned();
-                if let Some((def_expr, def_span)) = self.top_defs.get(&short).copied() {
-                    if !self.active_inline.insert(short.clone()) {
-                        return Err(
-                            self.dynamic(def_span, format!("cyclic unification of `{short}`"))
-                        );
-                    }
-                    let mut ignored = Vec::new();
-                    let expanded =
-                        self.lower_expr(path_id, def_expr, StructDefault::Closed, &mut ignored)?;
-                    self.active_inline.remove(&short);
-                    let mut shape = expanded.shape;
-                    if let Shape::Struct(ref mut st) = shape
-                        && !st.embeddings.contains(target)
-                    {
-                        st.embeddings.push(target.clone());
-                    }
-                    next.shape = shape;
-                }
-            }
-            if next.default_literal.is_some() {
-                acc.default_literal = next.default_literal;
-            }
-            acc.nullable |= next.nullable;
-            acc.shape = unify_shapes(
-                acc.shape,
-                next.shape,
-                self.file_name,
-                self.lines.source_span(span),
-            )?;
-        }
-        Ok(acc)
-    }
-
     pub(super) fn lower_disjunction(
         &mut self,
         path_id: &SchemaId,
@@ -81,7 +30,9 @@ impl PureLowerer<'_> {
         rhs: ExprId,
         _span: Span,
         struct_default: StructDefault,
+        collapse_mode: CollapseMode,
     ) -> Result<LoweredExpr, PureExtractError> {
+        self.check_deadline()?;
         let mut raw_arms = Vec::new();
         self.flatten_binary(BinaryOp::Or, lhs, &mut raw_arms);
         self.flatten_binary(BinaryOp::Or, rhs, &mut raw_arms);
@@ -99,11 +50,19 @@ impl PureLowerer<'_> {
             );
             let arm_id = SchemaId::new(format!("{}.{idx}", path_id.as_str()));
             let mut attrs = Vec::new();
-            let lowered = self.lower_expr(&arm_id, arm_expr, struct_default, &mut attrs)?;
+            let lowered = self.lower_expr(
+                &arm_id,
+                arm_expr,
+                struct_default,
+                CollapseMode::Standalone,
+                &mut attrs,
+            )?;
             lowered_arms.push((arm_id, is_default, lowered, attrs));
         }
 
-        if let Some(collapsed) = try_collapse_binary_disjunction(&lowered_arms) {
+        if matches!(collapse_mode, CollapseMode::StructField)
+            && let Some(collapsed) = try_collapse_binary_disjunction(&lowered_arms)
+        {
             return Ok(collapsed);
         }
 
@@ -169,12 +128,14 @@ impl PureLowerer<'_> {
         struct_default: StructDefault,
         extra_attrs: &mut Vec<RawAttribute>,
     ) -> Result<LoweredExpr, PureExtractError> {
+        self.check_deadline()?;
         let mut openness = if matches!(struct_default, StructDefault::Closed) || st.closed_hash {
             StructOpenness::Closed
         } else {
             StructOpenness::Open
         };
         let mut fields = Vec::new();
+        let mut seen_fields = BTreeSet::new();
         let mut pattern_entries = Vec::new();
         let mut embeddings = Vec::new();
 
@@ -187,15 +148,23 @@ impl PureLowerer<'_> {
                         continue;
                     };
                     if let FieldLabelKind::Pattern(pat_expr) = first.kind {
+                        let pat_idx = pattern_entries.len();
                         pattern_entries.push(self.lower_pattern_field(
                             path_id,
+                            pat_idx,
                             pat_expr,
+                            tail,
                             field.value,
                             struct_default,
                         )?);
-                    } else if let Some(struct_field) =
-                        self.lower_named_field(path_id, field, first, tail, struct_default)?
-                    {
+                    } else if let Some(struct_field) = self.lower_named_field(
+                        path_id,
+                        field,
+                        first,
+                        tail,
+                        struct_default,
+                        &mut seen_fields,
+                    )? {
                         fields.push(struct_field);
                     }
                 }
@@ -264,11 +233,16 @@ impl PureLowerer<'_> {
         first: &FieldLabel,
         tail: &[FieldLabel],
         struct_default: StructDefault,
+        seen_fields: &mut BTreeSet<String>,
     ) -> Result<Option<StructField>, PureExtractError> {
         let name = self.label_name(first)?;
-        if name.starts_with('_') {
+        if matches!(first.kind, FieldLabelKind::Ident(_)) && name.starts_with('_') {
             return Ok(None);
         }
+        seen_fields
+            .insert(name.clone())
+            .then_some(())
+            .ok_or_else(|| self.dynamic(field.span, format!("repeated struct field `{name}`")))?;
         let (start_line, _) = self
             .lines
             .line_col(usize::try_from(field.span.start).unwrap_or(0));
@@ -281,7 +255,13 @@ impl PureLowerer<'_> {
             default_literal,
             nullable,
         } = if tail.is_empty() {
-            self.lower_expr(&child_id, field.value, struct_default, &mut inner_attrs)?
+            self.lower_expr(
+                &child_id,
+                field.value,
+                struct_default,
+                CollapseMode::StructField,
+                &mut inner_attrs,
+            )?
         } else {
             self.lower_shorthand_labels(&child_id, tail, field.value, struct_default)?
         };
@@ -302,7 +282,9 @@ impl PureLowerer<'_> {
     fn lower_pattern_field(
         &mut self,
         parent_id: &SchemaId,
+        pattern_idx: usize,
         pat_expr: ExprId,
+        tail: &[FieldLabel],
         value_expr: ExprId,
         struct_default: StructDefault,
     ) -> Result<(Option<String>, SchemaId), PureExtractError> {
@@ -325,9 +307,19 @@ impl PureLowerer<'_> {
         } else {
             return Err(self.dynamic(expr.span(), "dynamic pattern key constraint"));
         };
-        let entry_id = SchemaId::new(format!("{}.$entry", parent_id.as_str()));
+        let entry_id = pattern_entry_id(parent_id, pattern_idx);
         let mut attrs = Vec::new();
-        let lowered = self.lower_expr(&entry_id, value_expr, struct_default, &mut attrs)?;
+        let lowered = if tail.is_empty() {
+            self.lower_expr(
+                &entry_id,
+                value_expr,
+                struct_default,
+                CollapseMode::Standalone,
+                &mut attrs,
+            )?
+        } else {
+            self.lower_shorthand_labels(&entry_id, tail, value_expr, struct_default)?
+        };
         let entry_schema = self.register_child_or_ref(&entry_id, "Entry", &lowered.shape, attrs);
         Ok((key_pattern, entry_schema))
     }
@@ -336,6 +328,7 @@ impl PureLowerer<'_> {
         &mut self,
         path_id: &SchemaId,
         list: &ListLit,
+        struct_default: StructDefault,
     ) -> Result<LoweredExpr, PureExtractError> {
         let elems = self.arena.expr_list(list.elems);
         if elems.is_empty()
@@ -345,8 +338,13 @@ impl PureLowerer<'_> {
             let element = match ellipsis.ty {
                 Some(ty_expr) => {
                     let mut attrs = Vec::new();
-                    let lowered =
-                        self.lower_expr(&elem_id, ty_expr, StructDefault::Open, &mut attrs)?;
+                    let lowered = self.lower_expr(
+                        &elem_id,
+                        ty_expr,
+                        struct_default,
+                        CollapseMode::Standalone,
+                        &mut attrs,
+                    )?;
                     self.register_child_or_ref(&elem_id, "Item", &lowered.shape, attrs)
                 }
                 None => self.register_child_or_ref(&elem_id, "Item", &Shape::Any, Vec::new()),
@@ -361,7 +359,13 @@ impl PureLowerer<'_> {
         for (idx, &elem_expr) in elems.iter().enumerate() {
             let elem_id = SchemaId::new(format!("{}.{idx}", path_id.as_str()));
             let mut attrs = Vec::new();
-            let lowered = self.lower_expr(&elem_id, elem_expr, StructDefault::Open, &mut attrs)?;
+            let lowered = self.lower_expr(
+                &elem_id,
+                elem_expr,
+                struct_default,
+                CollapseMode::Standalone,
+                &mut attrs,
+            )?;
             let registered =
                 self.register_child_or_ref(&elem_id, &format!("Elem{idx}"), &lowered.shape, attrs);
             tuple_ids.push(registered);
@@ -370,8 +374,13 @@ impl PureLowerer<'_> {
             Some(tail_expr) => {
                 let tail_id = SchemaId::new(format!("{}.$tail", path_id.as_str()));
                 let mut attrs = Vec::new();
-                let lowered =
-                    self.lower_expr(&tail_id, tail_expr, StructDefault::Open, &mut attrs)?;
+                let lowered = self.lower_expr(
+                    &tail_id,
+                    tail_expr,
+                    struct_default,
+                    CollapseMode::Standalone,
+                    &mut attrs,
+                )?;
                 Some(self.register_child_or_ref(&tail_id, "Tail", &lowered.shape, attrs))
             }
             None => None,
@@ -380,6 +389,14 @@ impl PureLowerer<'_> {
             elements: tuple_ids,
             tail,
         })))
+    }
+}
+
+pub(super) fn pattern_entry_id(parent_id: &SchemaId, pattern_idx: usize) -> SchemaId {
+    if pattern_idx == 0 {
+        SchemaId::new(format!("{}.$entry", parent_id.as_str()))
+    } else {
+        SchemaId::new(format!("{}.$entry.{pattern_idx}", parent_id.as_str()))
     }
 }
 
@@ -409,7 +426,16 @@ fn collapse_pair(
         && let Shape::Literal { literal } = &first.shape
         && !matches!(second.shape, Shape::Literal { literal: _ })
     {
-        Some(second.clone().with_default(literal.clone()))
+        if is_null_shape(&first.shape) && !is_null_shape(&second.shape) {
+            Some(second.clone().with_default(literal.clone()).into_nullable())
+        } else if matches!(
+            check_literal_against_shape(literal, &second.shape),
+            LiteralFit::Fits
+        ) {
+            Some(second.clone().with_default(literal.clone()))
+        } else {
+            None
+        }
     } else if is_null_shape(&first.shape) && !is_null_shape(&second.shape) {
         Some(second.clone().into_nullable())
     } else {
