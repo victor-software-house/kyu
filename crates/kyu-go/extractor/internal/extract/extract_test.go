@@ -903,4 +903,114 @@ func TestDispatchBoundsAndErrors(t *testing.T) {
 			t.Fatalf("merged DAG list rules mismatch (-want +got):\n%s", diff)
 		}
 	})
+
+	t.Run("multi-kind matchN validator stays AnyShape with warning", func(t *testing.T) {
+		t.Parallel()
+		src := heredoc.Doc(`
+			package rules
+			#Cfg: {
+				val: matchN(1, [int, string])
+			}
+		`)
+		schema, err := extract.Source(t.Context(), "matchn.cue", src)
+		if err != nil {
+			t.Fatalf("Source failed: %v", err)
+		}
+		cfg, ok := schema.Definitions["rules.#Cfg"].Shape.(ir.StructShape)
+		if !ok || len(cfg.Fields) != 1 {
+			t.Fatalf("unexpected #Cfg shape: %#v", schema.Definitions["rules.#Cfg"].Shape)
+		}
+		if _, ok := schema.Definitions[cfg.Fields[0].SchemaID].Shape.(ir.AnyShape); !ok {
+			t.Fatalf("expected AnyShape for multi-kind matchN, got %#v", schema.Definitions[cfg.Fields[0].SchemaID].Shape)
+		}
+		found := false
+		for _, diag := range schema.Diagnostics {
+			if diag.Code == "kyu.go.unsupported_constraint" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected kyu.go.unsupported_constraint warning for matchN, got %+v", schema.Diagnostics)
+		}
+	})
+
+	t.Run("emits warning for scalar unsupported constraint without bounds", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name string
+			src  string
+		}{
+			{name: "int neq", src: `#N: int & !=5`},
+			{
+				name: "strings.HasPrefix",
+				src: heredoc.Doc(`
+					package rules
+					import "strings"
+					#S: string & strings.HasPrefix("x")
+				`),
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				schema, err := extract.Source(t.Context(), "scalar_warn.cue", tc.src)
+				if err != nil {
+					t.Fatalf("Source failed: %v", err)
+				}
+				found := false
+				for _, diag := range schema.Diagnostics {
+					if diag.Code == "kyu.go.unsupported_constraint" {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Fatalf("expected kyu.go.unsupported_constraint warning, got %+v", schema.Diagnostics)
+				}
+			})
+		}
+	})
+
+	t.Run("handles validator-only list conjunction and warns on open tuple list validator", func(t *testing.T) {
+		t.Parallel()
+		src := heredoc.Doc(`
+			package rules
+			import "list"
+			#Bounds: list.MinItems(1) & list.MaxItems(5)
+			#Cfg: {
+				bounded: [...string] & #Bounds
+				openTuple: [string, ...string] & list.MaxItems(3)
+			}
+		`)
+		schema, err := extract.Source(t.Context(), "validator_only.cue", src)
+		if err != nil {
+			t.Fatalf("Source failed: %v", err)
+		}
+		boundsList, ok := schema.Definitions["rules.#Bounds"].Shape.(ir.ListShape)
+		if !ok || boundsList.Rules == nil {
+			t.Fatalf("expected ListShape with rules for #Bounds, got %#v", schema.Definitions["rules.#Bounds"].Shape)
+		}
+		want := &ir.ListRules{MinLen: new(uint64(1)), MaxLen: new(uint64(5))}
+		if diff := cmp.Diff(want, boundsList.Rules); diff != "" {
+			t.Fatalf("#Bounds rules mismatch (-want +got):\n%s", diff)
+		}
+		cfg, ok := schema.Definitions["rules.#Cfg"].Shape.(ir.StructShape)
+		if !ok || len(cfg.Fields) != 2 {
+			t.Fatalf("unexpected #Cfg shape: %#v", schema.Definitions["rules.#Cfg"].Shape)
+		}
+		if _, ok := schema.Definitions[cfg.Fields[1].SchemaID].Shape.(ir.TupleShape); !ok {
+			t.Fatalf("expected TupleShape for openTuple, got %#v", schema.Definitions[cfg.Fields[1].SchemaID].Shape)
+		}
+		found := false
+		for _, diag := range schema.Diagnostics {
+			if diag.Code == "kyu.go.unsupported_constraint" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected kyu.go.unsupported_constraint warning for open tuple list.MaxItems(3), got %+v", schema.Diagnostics)
+		}
+	})
 }

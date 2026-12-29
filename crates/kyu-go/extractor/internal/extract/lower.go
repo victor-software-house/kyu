@@ -253,16 +253,18 @@ func (l *lowerer) lowerValue(pathID string, v cue.Value, mode collapseMode) (low
 		return loweredValue{shape: shape, defaultLiteral: attachedDefault}, nil
 	}
 
-	if rule := tryLowerStdlibListTerm(v, op, args); rule != nil {
-		anyID := l.registerOrRef(pathID+".$elem", "Item", ir.AnyShape{Kind: "any"})
-		return loweredValue{
-			shape: ir.ListShape{
-				Kind:    "list",
-				Element: anyID,
-				Rules:   rule,
-			},
-			defaultLiteral: attachedDefault,
-		}, nil
+	if v.IncompleteKind() == cue.ListKind && v.Kind() != cue.ListKind {
+		if rule := tryLowerStdlibListTerm(v, op, args); rule != nil {
+			anyID := l.registerOrRef(pathID+".$elem", "Item", ir.AnyShape{Kind: "any"})
+			return loweredValue{
+				shape: ir.ListShape{
+					Kind:    "list",
+					Element: anyID,
+					Rules:   rule,
+				},
+				defaultLiteral: attachedDefault,
+			}, nil
+		}
 	}
 	if op == cue.CallOp && v.Kind() != cue.ListKind && v.IncompleteKind()&cue.ListKind != 0 {
 		l.schema.Diagnostics = append(l.schema.Diagnostics, ir.DiagnosticEntry{
@@ -271,14 +273,16 @@ func (l *lowerer) lowerValue(pathID string, v cue.Value, mode collapseMode) (low
 			Message:  fmt.Sprintf("constraint %v is not represented in IR", v),
 			Span:     spanFromPos(v.Pos()),
 		})
-		anyID := l.registerOrRef(pathID+".$elem", "Item", ir.AnyShape{Kind: "any"})
-		return loweredValue{
-			shape: ir.ListShape{
-				Kind:    "list",
-				Element: anyID,
-			},
-			defaultLiteral: attachedDefault,
-		}, nil
+		if v.IncompleteKind() == cue.ListKind {
+			anyID := l.registerOrRef(pathID+".$elem", "Item", ir.AnyShape{Kind: "any"})
+			return loweredValue{
+				shape: ir.ListShape{
+					Kind:    "list",
+					Element: anyID,
+				},
+				defaultLiteral: attachedDefault,
+			}, nil
+		}
 	}
 
 	if !hasDefault {
@@ -330,6 +334,27 @@ func (l *lowerer) tryLowerConjunction(pathID string, whole cue.Value, args []cue
 		return lowered, true, err
 	}
 	if whole.IncompleteKind() == cue.ListKind {
+		if whole.Validate(cue.Concrete(true)) != nil || whole.LookupPath(cue.MakePath(cue.AnyIndex)).Exists() {
+			terms, err := l.flattenListTerms(args, 0, make(map[string]struct{}))
+			if err != nil {
+				return loweredValue{}, true, err
+			}
+			for _, term := range terms {
+				termOp, termArgs := term.Expr()
+				if term.Kind() == cue.ListKind {
+					continue
+				}
+				if tryLowerStdlibListTerm(term, termOp, termArgs) != nil ||
+					(termOp == cue.CallOp && term.IncompleteKind()&cue.ListKind != 0) {
+					l.schema.Diagnostics = append(l.schema.Diagnostics, ir.DiagnosticEntry{
+						Code:     "kyu.go.unsupported_constraint",
+						Severity: ir.SeverityWarning,
+						Message:  fmt.Sprintf("constraint %v is not represented in IR", term),
+						Span:     spanFromPos(term.Pos()),
+					})
+				}
+			}
+		}
 		return loweredValue{}, false, nil
 	}
 
@@ -368,7 +393,7 @@ func (l *lowerer) tryLowerConjunction(pathID string, whole cue.Value, args []cue
 		}
 	}
 
-	if hasScalar && (bounds != nil || strRules != nil) {
+	if hasScalar {
 		for _, term := range unsupported {
 			l.schema.Diagnostics = append(l.schema.Diagnostics, ir.DiagnosticEntry{
 				Code:     "kyu.go.unsupported_constraint",
@@ -377,6 +402,9 @@ func (l *lowerer) tryLowerConjunction(pathID string, whole cue.Value, args []cue
 				Span:     spanFromPos(term.Pos()),
 			})
 		}
+	}
+
+	if hasScalar && (bounds != nil || strRules != nil) {
 		return loweredValue{
 			shape: ir.PrimitiveShape{
 				Kind:          "primitive",
@@ -428,12 +456,21 @@ func (l *lowerer) tryLowerListConjunction(pathID string, args []cue.Value) (lowe
 		}
 		return loweredValue{}, false, nil
 	}
-	if !hasList || (listRules == nil && len(unsupported) == 0) {
+	if listRules == nil && len(unsupported) == 0 {
 		return loweredValue{}, false, nil
 	}
-	lowered, err := l.lowerList(pathID, listTerm)
-	if err != nil {
-		return loweredValue{}, true, err
+	if !hasList && listRules == nil && !allExactListKind(unsupported) {
+		return loweredValue{}, false, nil
+	}
+	var lowered loweredValue
+	if hasList {
+		lowered, err = l.lowerList(pathID, listTerm)
+		if err != nil {
+			return loweredValue{}, true, err
+		}
+	} else {
+		anyID := l.registerOrRef(pathID+".$elem", "Item", ir.AnyShape{Kind: "any"})
+		lowered = loweredValue{shape: ir.ListShape{Kind: "list", Element: anyID}}
 	}
 	ls, ok := lowered.shape.(ir.ListShape)
 	if !ok {
@@ -455,6 +492,18 @@ func (l *lowerer) tryLowerListConjunction(pathID string, args []cue.Value) (lowe
 		})
 	}
 	return loweredValue{shape: ls}, true, nil
+}
+
+func allExactListKind(values []cue.Value) bool {
+	if len(values) == 0 {
+		return false
+	}
+	for _, v := range values {
+		if v.IncompleteKind() != cue.ListKind {
+			return false
+		}
+	}
+	return true
 }
 
 func (l *lowerer) flattenListTerms(args []cue.Value, depth int, visited map[string]struct{}) ([]cue.Value, error) {
