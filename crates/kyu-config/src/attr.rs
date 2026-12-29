@@ -4,7 +4,10 @@ use std::collections::BTreeMap;
 
 use kyu_ir::{RawAttribute, SourceSpan};
 
+use self::parse::{parse_aliases_body, parse_call_entry, parse_quoted_str, split_top_level};
 use crate::{BoolMode, ConfigError, Visibility, error::closest_key};
+
+mod parse;
 
 const KNOWN_ATTR_KEYS: &[&str] = &[
     "name",
@@ -110,6 +113,12 @@ pub struct RustAttr {
 /// Returns [`ConfigError::AttrSyntax`], [`ConfigError::AttrUnknownKey`], or
 /// [`ConfigError::AttrConflict`] carrying the attribute's [`SourceSpan`].
 pub fn parse_rust_attr(scope: AttrScope, raw: &RawAttribute) -> Result<RustAttr, ConfigError> {
+    let parsed = parse_rust_attr_raw(scope, raw)?;
+    validate_attr(scope, &parsed, raw.span.as_ref())?;
+    Ok(parsed)
+}
+
+fn parse_rust_attr_raw(scope: AttrScope, raw: &RawAttribute) -> Result<RustAttr, ConfigError> {
     let mut parsed = RustAttr::default();
     let entries = split_top_level(raw.body.trim(), ',', raw.span.as_ref())?;
     for entry in entries {
@@ -118,7 +127,6 @@ pub fn parse_rust_attr(scope: AttrScope, raw: &RawAttribute) -> Result<RustAttr,
         }
         apply_entry(scope, entry, raw.span.as_ref(), &mut parsed)?;
     }
-    validate_attr(scope, &parsed, raw.span.as_ref())?;
     Ok(parsed)
 }
 
@@ -137,7 +145,7 @@ pub fn parse_rust_attributes(
     let mut merged = RustAttr::default();
     let mut last_span: Option<SourceSpan> = None;
     for raw in attrs.iter().filter(|attr| attr.name == "rust") {
-        let next = parse_rust_attr(scope, raw)?;
+        let next = parse_rust_attr_raw(scope, raw)?;
         last_span.clone_from(&raw.span);
         merge_attrs(&mut merged, next, raw.span.as_ref())?;
     }
@@ -302,40 +310,6 @@ fn apply_call_entry(
     }
 }
 
-fn parse_aliases_body(
-    inner: &str,
-    span: Option<&SourceSpan>,
-    out: &mut BTreeMap<String, Vec<String>>,
-) -> Result<(), ConfigError> {
-    for part in split_top_level(inner, ',', span)? {
-        let trimmed = part.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Some((variant, rhs)) = trimmed.split_once('=') else {
-            return Err(attr_syntax(
-                span,
-                format!(r#"expected `key = "alias"` inside `aliases(...)`, found `{trimmed}`"#),
-            ));
-        };
-        let key = variant.trim().to_owned();
-        let aliases = parse_alias_rhs(rhs.trim(), span)?;
-        out.entry(key).or_default().extend(aliases);
-    }
-    Ok(())
-}
-
-fn parse_alias_rhs(raw: &str, span: Option<&SourceSpan>) -> Result<Vec<String>, ConfigError> {
-    if let Some(inner) = raw.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        return split_top_level(inner, ',', span)?
-            .into_iter()
-            .filter(|part| !part.trim().is_empty())
-            .map(|part| parse_quoted_str(part.trim(), span))
-            .collect();
-    }
-    Ok(vec![parse_quoted_str(raw, span)?])
-}
-
 fn set_indirection(
     out: &mut RustAttr,
     next: FieldIndirection,
@@ -450,105 +424,10 @@ fn require_scope(
         .ok_or_else(|| attr_conflict(span, format!("`{key}` is not valid on {actual:?} scope")))
 }
 
-fn parse_call_entry<'a>(
-    raw: &'a str,
-    span: Option<&SourceSpan>,
-) -> Result<Option<(&'a str, &'a str)>, ConfigError> {
-    raw.split_once('(')
-        .filter(|(head, _)| !head.contains('='))
-        .map(|(head, after)| {
-            after
-                .strip_suffix(')')
-                .map(|inner| (head.trim(), inner))
-                .ok_or_else(|| attr_syntax(span, format!("unclosed `(` in `{raw}`")))
-        })
-        .transpose()
-}
-
-fn parse_quoted_str(raw: &str, span: Option<&SourceSpan>) -> Result<String, ConfigError> {
-    let inner = raw
-        .strip_prefix('"')
-        .and_then(|rest| rest.strip_suffix('"'))
-        .ok_or_else(|| attr_syntax(span, format!("expected quoted string, found `{raw}`")))?;
-    let mut out = String::with_capacity(inner.len());
-    let mut chars = inner.chars();
-    while let Some(ch) = chars.next() {
-        if ch == '\\' {
-            let escaped = chars
-                .next()
-                .ok_or_else(|| attr_syntax(span, "dangling backslash escape in string literal"))?;
-            match escaped {
-                '"' => out.push('"'),
-                '\\' => out.push('\\'),
-                'n' => out.push('\n'),
-                't' => out.push('\t'),
-                other => {
-                    return Err(attr_syntax(
-                        span,
-                        format!("unsupported escape `\\{other}` in string literal"),
-                    ));
-                }
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    Ok(out)
-}
-
-fn split_top_level<'a>(
-    input: &'a str,
-    sep: char,
-    span: Option<&SourceSpan>,
-) -> Result<Vec<&'a str>, ConfigError> {
-    let mut parts = Vec::new();
-    let mut start = 0usize;
-    let mut paren_depth = 0usize;
-    let mut bracket_depth = 0usize;
-    let mut in_quotes = false;
-    let mut escaped = false;
-
-    for (idx, ch) in input.char_indices() {
-        if in_quotes {
-            match (escaped, ch) {
-                (true, _) => escaped = false,
-                (false, '\\') => escaped = true,
-                (false, '"') => in_quotes = false,
-                (false, _) => {}
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_quotes = true,
-            '(' => paren_depth += 1,
-            ')' => {
-                paren_depth = paren_depth
-                    .checked_sub(1)
-                    .ok_or_else(|| attr_syntax(span, "unmatched `)`"))?;
-            }
-            '[' => bracket_depth += 1,
-            ']' => {
-                bracket_depth = bracket_depth
-                    .checked_sub(1)
-                    .ok_or_else(|| attr_syntax(span, "unmatched `]`"))?;
-            }
-            c if c == sep && paren_depth == 0 && bracket_depth == 0 => {
-                parts.push(input.get(start..idx).unwrap_or_default().trim());
-                start = idx + ch.len_utf8();
-            }
-            _ => {}
-        }
-    }
-
-    if in_quotes || paren_depth != 0 || bracket_depth != 0 {
-        return Err(attr_syntax(span, "unclosed delimiter in `@rust(...)`"));
-    }
-
-    parts.push(input.get(start..).unwrap_or_default().trim());
-    Ok(parts)
-}
-
 fn unknown_attr_key(key: &str, span: Option<&SourceSpan>) -> ConfigError {
+    if KNOWN_ATTR_KEYS.contains(&key) {
+        return attr_syntax(span, format!("`{key}` is used in an unsupported form"));
+    }
     ConfigError::AttrUnknownKey {
         key: key.to_owned(),
         hint: closest_key(key, KNOWN_ATTR_KEYS).map(str::to_owned),

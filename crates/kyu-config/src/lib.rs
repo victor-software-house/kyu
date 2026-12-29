@@ -20,6 +20,8 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod attr;
+#[cfg(feature = "cargo-metadata")]
+mod cargo;
 mod discover;
 mod error;
 #[rustfmt::skip]
@@ -90,5 +92,7 @@ pub fn from_json_str(raw: &str) -> Result<Config, ConfigError> {
 
 #[cfg(test)]
 mod attr_tests;
+#[cfg(test)]
+mod discover_tests;
 #[cfg(test)]
 mod tests;

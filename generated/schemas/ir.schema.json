@@ -231,14 +231,14 @@
         },
         "IntBound": {
             "type": "object",
+            "description": "Signed 128-bit integer bound encoded as a JSON int or canonical base-10 string.",
             "additionalProperties": false,
             "properties": {
                 "edge": {
                     "$ref": "#/$defs/BoundEdge"
                 },
                 "limit": {
-                    "type": "string",
-                    "pattern": "^-?[0-9]+$"
+                    "$ref": "#/$defs/WireI128"
                 }
             },
             "required": [
@@ -294,8 +294,7 @@
                             "const": "int"
                         },
                         "number": {
-                            "type": "string",
-                            "pattern": "^-?[0-9]+$"
+                            "$ref": "#/$defs/WireI128"
                         }
                     },
                     "required": [
@@ -311,8 +310,7 @@
                             "const": "uint"
                         },
                         "number": {
-                            "type": "string",
-                            "pattern": "^[0-9]+$"
+                            "$ref": "#/$defs/WireU128"
                         }
                     },
                     "required": [
@@ -855,6 +853,34 @@
                 "closed",
                 "open",
                 "closed-with-pattern"
+            ]
+        },
+        "WireI128": {
+            "description": "Signed 128-bit integer encoded as a JSON int or canonical base-10 string\n(`-170141183460469231731687303715884105728..=170141183460469231731687303715884105727`).",
+            "anyOf": [
+                {
+                    "type": "integer",
+                    "maximum": 170141183460469231731687303715884105727,
+                    "minimum": -170141183460469231731687303715884105728
+                },
+                {
+                    "type": "string",
+                    "pattern": "^-?[0-9]{1,39}$"
+                }
+            ]
+        },
+        "WireU128": {
+            "description": "Unsigned 128-bit integer encoded as a JSON int or canonical base-10 string\n(`0..=340282366920938463463374607431768211455`).",
+            "anyOf": [
+                {
+                    "type": "integer",
+                    "maximum": 340282366920938463463374607431768211455,
+                    "minimum": 0
+                },
+                {
+                    "type": "string",
+                    "pattern": "^[0-9]{1,39}$"
+                }
             ]
         }
     },

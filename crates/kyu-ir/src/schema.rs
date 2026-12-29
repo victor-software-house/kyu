@@ -3,6 +3,9 @@
 #[cfg(feature = "alloc")]
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
 
+#[cfg(all(feature = "alloc", feature = "serde"))]
+use serde::de::{Deserialize, Deserializer, Error as _};
+
 #[cfg(feature = "alloc")]
 use crate::{ConstraintRule, DiagnosticEntry, IR_VERSION, RawAttribute, Shape, SourceSpan};
 
@@ -127,7 +130,11 @@ pub struct Schema {
     /// Graph-indexed definitions keyed by [`SchemaId`].
     #[cfg_attr(
         feature = "serde",
-        serde(default, skip_serializing_if = "BTreeMap::is_empty")
+        serde(
+            default,
+            skip_serializing_if = "BTreeMap::is_empty",
+            deserialize_with = "deserialize_definitions"
+        )
     )]
     pub definitions: BTreeMap<SchemaId, Definition>,
     /// Root item keys chosen for codegen.
@@ -162,4 +169,24 @@ impl Schema {
     pub fn definition(&self, id: &SchemaId) -> Option<&Definition> {
         self.definitions.get(id)
     }
+}
+
+#[cfg(all(feature = "alloc", feature = "serde"))]
+fn deserialize_definitions<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<SchemaId, Definition>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let defs = BTreeMap::<SchemaId, Definition>::deserialize(deserializer)?;
+    for (key, def) in &defs {
+        if *key != def.id {
+            return Err(D::Error::custom(format_args!(
+                "definition map key `{}` does not match nested definition id `{}`",
+                key.as_str(),
+                def.id.as_str()
+            )));
+        }
+    }
+    Ok(defs)
 }

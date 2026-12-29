@@ -119,6 +119,40 @@ fn merges_multiple_field_rust_attributes() {
 }
 
 #[rstest]
+#[case::content_after_style(r#"enum_style = "adjacent", tag = "t""#, r#"content = "c""#)]
+#[case::content_before_style(r#"content = "c""#, r#"enum_style = "adjacent", tag = "t""#)]
+fn merges_split_adjacent_enum_rust_attributes(#[case] first: &str, #[case] second: &str) {
+    let attrs = [
+        RawAttribute {
+            name: String::from("rust"),
+            body: first.to_owned(),
+            span: None,
+        },
+        RawAttribute {
+            name: String::from("rust"),
+            body: second.to_owned(),
+            span: None,
+        },
+    ];
+    let merged = parse_rust_attributes(AttrScope::Definition, &attrs)
+        .expect("split adjacent attributes must validate after merge");
+    assert_eq!(merged.enum_style, Some(EnumTagStyle::Adjacent));
+    assert_eq!(merged.tag.as_deref(), Some("t"));
+    assert_eq!(merged.content.as_deref(), Some("c"));
+}
+
+#[rstest]
+fn parses_escaped_quotes_inside_rust_attribute_string() {
+    let raw = RawAttribute {
+        name: String::from("rust"),
+        body: r#"name = "Foo\"Bar""#.to_owned(),
+        span: None,
+    };
+    let parsed = parse_rust_attr(AttrScope::Definition, &raw).expect("escaped quote parses");
+    assert_eq!(parsed.name.as_deref(), Some(r#"Foo"Bar"#));
+}
+
+#[rstest]
 #[case::unknown_key(AttrScope::Definition, r#"visz = "pub""#, "kyu.attr.unknown_key")]
 #[case::legacy_bool_param(AttrScope::Field, "bool_param", "kyu.attr.conflict")]
 #[case::box_and_arc(AttrScope::Field, "box, arc", "kyu.attr.conflict")]
@@ -169,6 +203,11 @@ fn invalid_rust_attributes_report_span_and_stable_code(
 #[case::unknown_call(AttrScope::Definition, "unknown_call(x)", "kyu.attr.unknown_key")]
 #[case::malformed_alias(AttrScope::Definition, "aliases(missing_eq)", "kyu.attr.syntax")]
 #[case::unquoted_string(AttrScope::Definition, "name = bare", "kyu.attr.syntax")]
+#[case::interior_quote(AttrScope::Definition, r#"name = "Foo""Bar""#, "kyu.attr.syntax")]
+#[case::known_kv_as_flag(AttrScope::Definition, "name", "kyu.attr.syntax")]
+#[case::known_flag_as_kv(AttrScope::Field, r#"skip = "true""#, "kyu.attr.syntax")]
+#[case::known_call_as_kv(AttrScope::Definition, r#"derive = "Hash""#, "kyu.attr.syntax")]
+#[case::known_kv_as_call(AttrScope::Definition, "name(Foo)", "kyu.attr.syntax")]
 fn rejects_extra_invalid_rust_attribute_cases(
     #[case] scope: AttrScope,
     #[case] body: &str,
@@ -184,4 +223,22 @@ fn rejects_extra_invalid_rust_attribute_cases(
     )
     .expect_err("invalid attribute must fail");
     assert_eq!(err.code(), expected_code);
+}
+
+#[rstest]
+fn known_key_in_wrong_form_reports_syntax_not_typo_hint() {
+    let err = parse_rust_attr(
+        AttrScope::Definition,
+        &RawAttribute {
+            name: String::from("rust"),
+            body: String::from("name"),
+            span: None,
+        },
+    )
+    .expect_err("known key in wrong form must fail");
+    assert_eq!(err.code(), "kyu.attr.syntax");
+    assert_snapshot!(
+        err.to_string(),
+        @"invalid `@rust(...)` syntax: `name` is used in an unsupported form"
+    );
 }

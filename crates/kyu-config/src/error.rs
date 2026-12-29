@@ -66,6 +66,15 @@ pub enum ConfigError {
         /// Feature needed to read this format.
         feature: &'static str,
     },
+    /// `CUE` config file needs an active `CUE` frontend evaluator.
+    #[error(
+        "config file `{}` requires a `CUE` evaluator (use `kyu-extract` to decode `.cue` config)",
+        path.display()
+    )]
+    CueEvaluatorRequired {
+        /// Path to the `.cue` config file.
+        path: PathBuf,
+    },
     /// Config file extension is not recognized by `kyu`.
     #[error(
         "unsupported config file format for `{}`: expected `.toml`, `.yaml`, `.yml`, `.json`, or `.cue`",
@@ -151,6 +160,7 @@ impl ConfigError {
                 path: _,
                 feature: _,
             } => "kyu.config.unsupported_format",
+            Self::CueEvaluatorRequired { path: _ } => "kyu.config.cue_evaluator_required",
             Self::UnknownFormat { path: _ } => "kyu.config.unknown_format",
             #[cfg(feature = "toml")]
             Self::ParseToml { source: _ } => "kyu.config.parse_toml",
@@ -196,6 +206,7 @@ impl ConfigError {
                 path: _,
                 feature: _,
             }
+            | Self::CueEvaluatorRequired { path: _ }
             | Self::UnknownFormat { path: _ } => None,
             #[cfg(feature = "toml")]
             Self::ParseToml { source: _ } => None,

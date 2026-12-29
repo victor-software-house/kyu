@@ -1,0 +1,16 @@
+[package]
+name = "root-pkg"
+version = "0.0.0"
+edition = "2024"
+
+[workspace]
+members = ["."]
+
+[workspace.metadata.kyu]
+layout = "single-file"
+vis = "pub(crate)"
+emit_docs = false
+
+[package.metadata.kyu]
+vis = "private"
+preset = "bok"

@@ -161,8 +161,13 @@ pub fn env_layer(vars: &BTreeMap<String, String>) -> Result<ConfigLayer, ConfigE
 ///
 /// Returns [`ConfigError::InvalidEnv`] if any set `KYU_*` variable is invalid.
 pub fn env_layer_from_process() -> Result<ConfigLayer, ConfigError> {
-    let vars: BTreeMap<String, String> = env::vars()
-        .filter(|(key, _)| key.starts_with("KYU_"))
+    let vars: BTreeMap<String, String> = env::vars_os()
+        .filter_map(|(key, value)| {
+            let key_str = key.into_string().ok()?;
+            key_str
+                .starts_with("KYU_")
+                .then(|| (key_str, value.to_string_lossy().into_owned()))
+        })
         .collect();
     env_layer(&vars)
 }

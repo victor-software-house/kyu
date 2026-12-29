@@ -31,8 +31,20 @@ package schemas
 // Inclusive or exclusive numeric bound endpoint.
 #BoundEdge: "inclusive" | "exclusive"
 
+_i128Pattern: "^-?[0-9]{1,39}$"
+_u128Pattern: "^[0-9]{1,39}$"
+
+// Signed 128-bit integer encoded as a JSON int or canonical base-10 string
+// (`-170141183460469231731687303715884105728..=170141183460469231731687303715884105727`).
+#WireI128: (int & >=-170141183460469231731687303715884105728 & <=170141183460469231731687303715884105727) | (string & =~_i128Pattern)
+
+// Unsigned 128-bit integer encoded as a JSON int or canonical base-10 string
+// (`0..=340282366920938463463374607431768211455`).
+#WireU128: (int & >=0 & <=340282366920938463463374607431768211455) | (string & =~_u128Pattern)
+
+// Signed 128-bit integer bound encoded as a JSON int or canonical base-10 string.
 #IntBound: {
-	limit!: string & =~"^-?[0-9]+$"
+	limit!: #WireI128
 	edge!:  #BoundEdge
 }
 
@@ -75,10 +87,10 @@ package schemas
 	flag!:    bool
 } | {
 	literal!: "int"
-	number!:  string & =~"^-?[0-9]+$"
+	number!:  #WireI128
 } | {
 	literal!: "uint"
-	number!:  string & =~"^[0-9]+$"
+	number!:  #WireU128
 } | {
 	literal!: "float"
 	decimal!: string & !=""
@@ -197,7 +209,14 @@ package schemas
 	cue_version!: string & !=""
 	module_path?: string
 	packages?:    [...#PackageRecord]
-	definitions?: {[string]: #Definition}
+	definitions?: [string]: #Definition
 	roots!:       [...(string & !="")]
 	diagnostics!: [...#DiagnosticEntry]
+}
+
+// Strict referential Schema IR validation extending `#Schema` with map-key to
+// `Definition.id` consistency (kept separate because `cue def --out jsonschema`
+// cannot export postfix label aliases).
+#SchemaStrict: #Schema & {
+	definitions?: {[string]~(ID,_): #Definition & {id: ID}}
 }

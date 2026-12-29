@@ -1,7 +1,7 @@
+#[cfg(all(feature = "alloc", feature = "serde"))]
+use alloc::string::ToString as _;
 #[cfg(feature = "alloc")]
-use alloc::string::String;
-#[cfg(feature = "alloc")]
-use alloc::vec;
+use alloc::{string::String, vec};
 
 #[cfg(all(feature = "alloc", feature = "serde"))]
 use insta::assert_snapshot;
@@ -330,4 +330,15 @@ fn int_bound_rejects_malformed_inputs(#[case] raw: &str) {
 fn uint_literal_rejects_malformed_inputs(#[case] raw: &str) {
     let err = serde_json::from_str::<Literal>(raw).expect_err("malformed uint literal must fail");
     assert!(err.is_data());
+}
+
+#[cfg(all(feature = "alloc", feature = "serde"))]
+#[rstest]
+fn schema_deserialization_rejects_mismatched_definition_key() {
+    let raw = r#"{"ir_version":1,"cue_version":"v0.18.1","definitions":{"A":{"id":"B","cue_path":"A","rust_stem":"A","shape":{"shape":"any"}}},"roots":[],"diagnostics":[]}"#;
+    let err = serde_json::from_str::<Schema>(raw).expect_err("mismatched key/id must fail");
+    assert_snapshot!(
+        err.to_string(),
+        @"definition map key `A` does not match nested definition id `B` at line 1 column 125"
+    );
 }
