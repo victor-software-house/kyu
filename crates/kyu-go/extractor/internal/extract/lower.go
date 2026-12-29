@@ -356,14 +356,22 @@ func (l *lowerer) tryLowerConjunction(pathID string, whole cue.Value, args []cue
 
 func (l *lowerer) tryLowerListConjunction(pathID string, args []cue.Value) (loweredValue, bool, error) {
 	var (
-		hasList   bool
-		listTerm  cue.Value
-		listRules *ir.ListRules
+		hasList     bool
+		listTerm    cue.Value
+		listRules   *ir.ListRules
+		unsupported []cue.Value
 	)
-	for _, term := range flattenOp(cue.AndOp, args) {
+	for _, term := range flattenListTerms(args, 0) {
 		termOp, termArgs := term.Expr()
 		if rule := tryLowerStdlibListTerm(term, termOp, termArgs); rule != nil {
 			listRules = mergeListRules(listRules, rule)
+			continue
+		}
+		if termOp == cue.CallOp && term.IncompleteKind()&cue.ListKind != 0 {
+			if err := term.Err(); err != nil {
+				return loweredValue{}, true, cueErr("kyu.go.eval_error", err)
+			}
+			unsupported = append(unsupported, term)
 			continue
 		}
 		if term.IncompleteKind() == cue.ListKind && term.Err() == nil {
@@ -381,7 +389,7 @@ func (l *lowerer) tryLowerListConjunction(pathID string, args []cue.Value) (lowe
 		}
 		return loweredValue{}, false, nil
 	}
-	if !hasList || listRules == nil {
+	if !hasList || (listRules == nil && len(unsupported) == 0) {
 		return loweredValue{}, false, nil
 	}
 	lowered, err := l.lowerList(pathID, listTerm)
@@ -393,7 +401,55 @@ func (l *lowerer) tryLowerListConjunction(pathID string, args []cue.Value) (lowe
 		return loweredValue{}, false, nil
 	}
 	ls.Rules = mergeListRules(ls.Rules, listRules)
+	if ls.Rules != nil && ls.Rules.MinLen != nil && ls.Rules.MaxLen != nil && *ls.Rules.MinLen > *ls.Rules.MaxLen {
+		return loweredValue{}, true, cueErr("kyu.go.eval_error", fmt.Errorf(
+			"conflicting list bounds: list.MinItems(%d) & list.MaxItems(%d)",
+			*ls.Rules.MinLen, *ls.Rules.MaxLen,
+		))
+	}
+	for _, term := range unsupported {
+		l.schema.Diagnostics = append(l.schema.Diagnostics, ir.DiagnosticEntry{
+			Code:     "kyu.go.unsupported_constraint",
+			Severity: ir.SeverityWarning,
+			Message:  fmt.Sprintf("constraint %v is not represented in IR", term),
+			Span:     spanFromPos(term.Pos()),
+		})
+	}
 	return loweredValue{shape: ls}, true, nil
+}
+
+func flattenListTerms(args []cue.Value, depth int) []cue.Value {
+	var out []cue.Value
+	for _, arg := range args {
+		if depth >= maxLowerDepth {
+			out = append(out, arg)
+			continue
+		}
+		op, sub := arg.Expr()
+		if op == cue.AndOp && len(sub) > 1 {
+			out = append(out, flattenListTerms(sub, depth+1)...)
+			continue
+		}
+		if refRoot, refPath := arg.ReferencePath(); refRoot.Exists() && len(refPath.Selectors()) > 0 {
+			target := cue.Dereference(arg)
+			if !target.Exists() {
+				target = refRoot.LookupPath(refPath)
+			}
+			if target.Exists() {
+				targetOp, targetSub := target.Expr()
+				if targetOp == cue.AndOp && len(targetSub) > 1 {
+					out = append(out, flattenListTerms(targetSub, depth+1)...)
+					continue
+				}
+				if tRoot, tPath := target.ReferencePath(); tRoot.Exists() && len(tPath.Selectors()) > 0 {
+					out = append(out, flattenListTerms([]cue.Value{target}, depth+1)...)
+					continue
+				}
+			}
+		}
+		out = append(out, arg)
+	}
+	return out
 }
 
 func tryLowerStdlibListTerm(term cue.Value, op cue.Op, args []cue.Value) *ir.ListRules {

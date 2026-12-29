@@ -615,4 +615,167 @@ func TestDispatchBoundsAndErrors(t *testing.T) {
 			t.Fatalf("unexpected tags list rules: %+v", tagsList.Rules)
 		}
 	})
+
+	t.Run("merges rules from referenced list definitions", func(t *testing.T) {
+		t.Parallel()
+		src := heredoc.Doc(`
+			package rules
+			import "list"
+			#BaseTags: [...string] & list.MinItems(1)
+			#UniqueTags: #BaseTags & list.UniqueItems()
+			#AliasTags: #UniqueTags
+			#Cfg: {
+				tags: #AliasTags & list.MaxItems(5)
+			}
+		`)
+		schema, err := extract.Source(t.Context(), "ref_list.cue", src)
+		if err != nil {
+			t.Fatalf("Source failed: %v", err)
+		}
+		cfg, ok := schema.Definitions["rules.#Cfg"].Shape.(ir.StructShape)
+		if !ok || len(cfg.Fields) != 1 {
+			t.Fatalf("unexpected #Cfg shape: %#v", schema.Definitions["rules.#Cfg"].Shape)
+		}
+		tagsDef := schema.Definitions[cfg.Fields[0].SchemaID]
+		tagsList, ok := tagsDef.Shape.(ir.ListShape)
+		if !ok || tagsList.Rules == nil {
+			t.Fatalf("expected ListShape with merged rules, got %#v", tagsDef.Shape)
+		}
+		want := &ir.ListRules{
+			MinLen: new(uint64(1)),
+			MaxLen: new(uint64(5)),
+			Unique: true,
+		}
+		if diff := cmp.Diff(want, tagsList.Rules); diff != "" {
+			t.Fatalf("merged list rules mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("emits warning for unsupported list validator", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name    string
+			src     string
+			wantMin *uint64
+		}{
+			{
+				name: "optional field with list.Contains alongside MinItems",
+				src: heredoc.Doc(`
+					package rules
+					import "list"
+					#Cfg: {
+						tags?: [...string] & list.MinItems(1) & list.Contains("x")
+					}
+				`),
+				wantMin: new(uint64(1)),
+			},
+			{
+				name: "optional field with standalone list.Contains",
+				src: heredoc.Doc(`
+					package rules
+					import "list"
+					#Cfg: {
+						tags?: [...string] & list.Contains("x")
+					}
+				`),
+				wantMin: nil,
+			},
+			{
+				name: "required field with list.IsSortedStrings alongside MinItems",
+				src: heredoc.Doc(`
+					package rules
+					import "list"
+					#Cfg: {
+						tags: [...string] & list.MinItems(1) & list.IsSortedStrings()
+					}
+				`),
+				wantMin: new(uint64(1)),
+			},
+			{
+				name: "required field with list.MatchN alongside MinItems",
+				src: heredoc.Doc(`
+					package rules
+					import "list"
+					#Cfg: {
+						tags: [...string] & list.MinItems(1) & list.MatchN(0, "bad")
+					}
+				`),
+				wantMin: new(uint64(1)),
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				schema, err := extract.Source(t.Context(), "unsupported_list.cue", tc.src)
+				if err != nil {
+					t.Fatalf("Source failed: %v", err)
+				}
+				found := false
+				for _, diag := range schema.Diagnostics {
+					if diag.Code == "kyu.go.unsupported_constraint" {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Fatalf("expected kyu.go.unsupported_constraint diagnostic, got %+v", schema.Diagnostics)
+				}
+				cfg, ok := schema.Definitions["rules.#Cfg"].Shape.(ir.StructShape)
+				if !ok || len(cfg.Fields) != 1 {
+					t.Fatalf("unexpected #Cfg shape: %#v", schema.Definitions["rules.#Cfg"].Shape)
+				}
+				tagsList, ok := schema.Definitions[cfg.Fields[0].SchemaID].Shape.(ir.ListShape)
+				if !ok {
+					t.Fatalf("expected ListShape, got %#v", schema.Definitions[cfg.Fields[0].SchemaID].Shape)
+				}
+				var gotMin *uint64
+				if tagsList.Rules != nil {
+					gotMin = tagsList.Rules.MinLen
+				}
+				if diff := cmp.Diff(tc.wantMin, gotMin); diff != "" {
+					t.Fatalf("MinLen mismatch (-want +got):\n%s", diff)
+				}
+			})
+		}
+	})
+
+	t.Run("rejects conflicting list bounds", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name string
+			src  string
+		}{
+			{
+				name: "direct conflict",
+				src: heredoc.Doc(`
+					package rules
+					import "list"
+					#Cfg: {
+						tags: [...string] & list.MinItems(5) & list.MaxItems(2)
+					}
+				`),
+			},
+			{
+				name: "referenced conflict",
+				src: heredoc.Doc(`
+					package rules
+					import "list"
+					#Tags: [...string] & list.MinItems(5)
+					#Cfg: {
+						tags: #Tags & list.MaxItems(2)
+					}
+				`),
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				_, err := extract.Source(t.Context(), "bad_bounds.cue", tc.src)
+				extErr, ok := errors.AsType[*extract.Error](err)
+				if !ok || extErr.Code != "kyu.go.eval_error" {
+					t.Fatalf("expected kyu.go.eval_error, got %v", err)
+				}
+			})
+		}
+	})
 }

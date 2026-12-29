@@ -23,40 +23,37 @@ mod native {
 
     #[cfg(kyu_go_musl_init)]
     fn ensure_go_runtime_init() {
-        use std::sync::Once;
-
-        #[repr(transparent)]
-        struct StaticArgv([*const c_char; 6]);
-
-        #[expect(
-            unsafe_code,
-            reason = "StaticArgv holds immutable static NUL-terminated bytes and null pointers"
-        )]
-        // Safety: every pointer inside `StaticArgv` either targets `'static`
-        // read-only bytes (`PROG`) or is null, and the array is never mutated.
-        unsafe impl Sync for StaticArgv {}
+        use std::{env, ffi::CString, os::unix::ffi::OsStringExt as _, sync::Once};
 
         static INIT: Once = Once::new();
         static PROG: &[u8] = b"kyu\0";
-        static ARGV: StaticArgv = StaticArgv([
-            PROG.as_ptr().cast::<c_char>(),
-            ptr::null(),
-            ptr::null(),
-            ptr::null(),
-            ptr::null(),
-            ptr::null(),
-        ]);
 
         INIT.call_once(|| {
-            let argv_ptr = ARGV.0.as_ptr();
-            let envp_ptr = ARGV.0[2..].as_ptr();
+            let mut block: Vec<*const c_char> = vec![PROG.as_ptr().cast::<c_char>(), ptr::null()];
+            for (key, value) in env::vars_os() {
+                let mut entry = key.into_vec();
+                entry.push(b'=');
+                entry.extend(value.into_vec());
+                if let Ok(entry) = CString::new(entry) {
+                    block.push(entry.into_raw().cast_const());
+                }
+            }
+            // Terminate `envp` with NULL, then add an empty `(AT_NULL, 0)` auxv
+            // pair so Go's `runtime.sysargs` falls back to `/proc/self/auxv`.
+            block.extend([ptr::null(); 3]);
+            let block: &'static [*const c_char] = Box::leak(block.into_boxed_slice());
+            let argv_ptr = block.as_ptr();
+            let envp_ptr = block
+                .get(2..)
+                .map_or(ptr::null(), <[*const c_char]>::as_ptr);
             #[expect(
                 unsafe_code,
                 reason = "initialize Go runtime once on musl with valid static argc/argv/envp"
             )]
-            // Safety: `ARGV` is a `'static` array `[PROG, NULL, NULL, NULL,
-            // NULL, NULL]` (argc=1, empty envp at index 2, empty auxv so Go
-            // reads `/proc/self/auxv`), and `Once` guarantees single init.
+            // Safety: `block` is leaked for `'static` and laid out as
+            // `[PROG, NULL, env..., NULL, NULL, NULL]` (argc=1, real process
+            // `envp` at index 2 with each entry leaked via `CString::into_raw`,
+            // and an empty `AT_NULL` auxv pair). `Once` guarantees single init.
             unsafe {
                 __kyu_go_rt0_lib(1, argv_ptr, envp_ptr);
             }
