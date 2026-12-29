@@ -1,0 +1,103 @@
+---
+source: crates/kyu/tests/it/vet_roundtrip.rs
+expression: pretty_schema
+---
+{
+  "$defs": {
+    "Format": {
+      "description": "Wire serialization format with a short YAML alias.",
+      "oneOf": [
+        {
+          "const": "json",
+          "description": "Default variant (`\"json\"`).",
+          "type": "string"
+        },
+        {
+          "const": "yaml",
+          "description": "`\"yaml\"` variant.",
+          "type": "string"
+        }
+      ]
+    },
+    "Port": {
+      "format": "uint16",
+      "maximum": 65535,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "ServiceConfigHost": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "ServiceConfigName": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "ServiceConfigRate": {
+      "format": "double",
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "type": "number"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Runtime service configuration.",
+  "properties": {
+    "format": {
+      "$ref": "#/$defs/Format",
+      "default": "json",
+      "description": "Output format."
+    },
+    "host": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ServiceConfigHost"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Optional DNS host label."
+    },
+    "labels": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Static key-value labels.",
+      "type": "object"
+    },
+    "name": {
+      "$ref": "#/$defs/ServiceConfigName",
+      "description": "Service display name."
+    },
+    "port": {
+      "$ref": "#/$defs/Port",
+      "default": 8080,
+      "description": "Listening port."
+    },
+    "proxy": {
+      "description": "Optional proxy address (nullable).",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "rate": {
+      "$ref": "#/$defs/ServiceConfigRate",
+      "default": 0.5,
+      "description": "Sampling ratio in `[0.0, 1.0]`."
+    },
+    "tls": {
+      "default": true,
+      "description": "Enable TLS on the listener.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "name",
+    "labels"
+  ],
+  "title": "ServiceConfig",
+  "type": "object"
+}

@@ -5,6 +5,15 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      promote:
+        description: Promote prerelease packages back to stable on the Version PR
+        type: boolean
+        default: false
+      prerelease:
+        description: Optional prerelease tag (for example rc) for the Version PR
+        type: string
+        default: ""
 
 concurrency:
   group: ${{ github.workflow }}-caller-${{ github.ref }}
@@ -24,6 +33,8 @@ jobs:
       mise-version: 2026.12.20
       mise-env: ci,release
       crates-io-trusted-publishing: true
+      promote: ${{ inputs.promote || false }}
+      prerelease: ${{ inputs.prerelease || '' }}
     secrets:
       app-client-id: ${{ secrets.CHANGESET_VERSION_APP_CLIENT_ID }}
       app-private-key: ${{ secrets.CHANGESET_VERSION_APP_PRIVATE_KEY }}

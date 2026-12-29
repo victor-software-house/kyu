@@ -8,6 +8,7 @@ use std::{
 
 fn main() -> Result<(), String> {
     println!("cargo:rustc-check-cfg=cfg(kyu_go_stub)");
+    println!("cargo:rustc-check-cfg=cfg(kyu_go_musl_init)");
     println!("cargo:rerun-if-env-changed=DOCS_RS");
     println!("cargo:rerun-if-env-changed=KYU_GO_STUB");
     println!("cargo:rerun-if-env-changed=KYU_GO_BIN");
@@ -37,12 +38,11 @@ fn build_go_archive() -> Result<(), String> {
     cmd.current_dir(&extractor_dir)
         .arg("build")
         .arg("-buildmode=c-archive")
-        .arg("-trimpath")
-        .arg("-o")
-        .arg(&archive_path)
-        .arg(".");
+        .arg("-trimpath");
 
     configure_go_target(&mut cmd);
+
+    cmd.arg("-o").arg(&archive_path).arg(".");
 
     let output = cmd.output().map_err(|err| {
         format!(
@@ -61,15 +61,141 @@ fn build_go_archive() -> Result<(), String> {
         ));
     }
 
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    if target_os == "linux" && target_env == "musl" {
+        let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+        repack_musl_go_archive(&archive_path, &out_dir, &target_arch)?;
+        println!("cargo:rustc-cfg=kyu_go_musl_init");
+    }
+
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=kyu_go_extractor");
     emit_platform_links();
     Ok(())
 }
 
+/// Strips Go's `.init_array` on `musl` and exports `_rt0_*_linux_lib` as
+/// `__kyu_go_rt0_lib` so Rust calls it once with valid `(argc, argv, envp)`.
+///
+/// `musl` runs `.init_array` with no args, while Go reads `(argc, argv)` from
+/// registers and faults in `runtime.sysargs`.
+fn repack_musl_go_archive(
+    archive_path: &Path,
+    out_dir: &Path,
+    target_arch: &str,
+) -> Result<(), String> {
+    let rt0_sym = match target_arch {
+        "x86_64" => "_rt0_amd64_linux_lib",
+        "aarch64" => "_rt0_arm64_linux_lib",
+        other => {
+            return Err(format!(
+                "unsupported Linux musl architecture `{other}` for Go `c-archive` init shim"
+            ));
+        }
+    };
+
+    let ar_bin = resolve_tool_bin("AR", "ar");
+    let objcopy_bin = resolve_tool_bin("OBJCOPY", "objcopy");
+
+    let repack_dir = out_dir.join("musl_repack");
+    if repack_dir.exists() {
+        fs::remove_dir_all(&repack_dir)
+            .map_err(|err| format!("failed to clear `{}`: {err}", repack_dir.display()))?;
+    }
+    fs::create_dir_all(&repack_dir)
+        .map_err(|err| format!("failed to create `{}`: {err}", repack_dir.display()))?;
+
+    run_tool(
+        Command::new(&ar_bin)
+            .current_dir(&repack_dir)
+            .arg("x")
+            .arg(archive_path),
+        "ar x",
+    )?;
+
+    let go_obj = repack_dir.join("go.o");
+    if !go_obj.is_file() {
+        return Err(format!(
+            "Go `c-archive` `{}` did not contain expected `go.o` member",
+            archive_path.display()
+        ));
+    }
+
+    run_tool(
+        Command::new(&objcopy_bin)
+            .current_dir(&repack_dir)
+            .arg(format!("--globalize-symbol={rt0_sym}"))
+            .arg("--remove-section=.init_array")
+            .arg(&go_obj),
+        "objcopy --globalize-symbol",
+    )?;
+    run_tool(
+        Command::new(&objcopy_bin)
+            .current_dir(&repack_dir)
+            .arg("--redefine-sym")
+            .arg(format!("{rt0_sym}=__kyu_go_rt0_lib"))
+            .arg(&go_obj),
+        "objcopy --redefine-sym",
+    )?;
+
+    let mut members = Vec::new();
+    let entries = fs::read_dir(&repack_dir)
+        .map_err(|err| format!("failed to read `{}`: {err}", repack_dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|err| format!("failed to read repack entry: {err}"))?;
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) == Some("o") {
+            members.push(path);
+        }
+    }
+    members.sort();
+    if members.is_empty() {
+        return Err(String::from(
+            "repacked Go `c-archive` contained no `.o` files",
+        ));
+    }
+
+    fs::remove_file(archive_path)
+        .map_err(|err| format!("failed to replace `{}`: {err}", archive_path.display()))?;
+    let mut ar_cmd = Command::new(&ar_bin);
+    ar_cmd.arg("rcs").arg(archive_path);
+    for member in &members {
+        ar_cmd.arg(member);
+    }
+    run_tool(&mut ar_cmd, "ar rcs")?;
+    Ok(())
+}
+
+fn resolve_tool_bin(env_key: &str, default_bin: &str) -> String {
+    println!("cargo:rerun-if-env-changed={env_key}");
+    env::var(env_key)
+        .ok()
+        .filter(|val| !val.trim().is_empty())
+        .unwrap_or_else(|| String::from(default_bin))
+}
+
+fn run_tool(cmd: &mut Command, label: &str) -> Result<(), String> {
+    let output = cmd
+        .output()
+        .map_err(|err| format!("failed to launch `{label}`: {err}"))?;
+    if !output.status.success() {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "`{label}` failed ({}): {} {}",
+            output.status,
+            stdout.trim(),
+            stderr.trim(),
+        ));
+    }
+    Ok(())
+}
+
 fn configure_go_target(cmd: &mut Command) {
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     let goos = match target_os.as_str() {
         "linux" => Some("linux"),
         "macos" => Some("darwin"),
@@ -88,21 +214,48 @@ fn configure_go_target(cmd: &mut Command) {
     if let Some(arch) = goarch {
         cmd.env("GOARCH", arch);
     }
+    if let Some(cc) = resolve_target_cc() {
+        cmd.env("CC", cc);
+    }
+    if target_env == "musl" {
+        cmd.args(["-tags", "netgo,osusergo"]);
+    }
+}
+
+fn resolve_target_cc() -> Option<String> {
+    let mut keys = Vec::with_capacity(4);
+    if let Ok(target) = env::var("TARGET") {
+        let underscored = target.replace('-', "_");
+        keys.push(format!("CC_{target}"));
+        if underscored != target {
+            keys.push(format!("CC_{underscored}"));
+        }
+    }
+    keys.push(String::from("TARGET_CC"));
+    keys.push(String::from("CC"));
+
+    for key in &keys {
+        println!("cargo:rerun-if-env-changed={key}");
+    }
+    keys.into_iter()
+        .find_map(|key| env::var(&key).ok().filter(|val| !val.trim().is_empty()))
 }
 
 fn emit_platform_links() {
-    match env::var("CARGO_CFG_TARGET_OS").as_deref() {
-        Ok("macos") => {
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    match target_os.as_str() {
+        "macos" => {
             println!("cargo:rustc-link-lib=framework=CoreFoundation");
             println!("cargo:rustc-link-lib=framework=Security");
             println!("cargo:rustc-link-lib=resolv");
         }
-        Ok("linux") => {
+        "linux" if target_env != "musl" => {
             println!("cargo:rustc-link-lib=pthread");
             println!("cargo:rustc-link-lib=dl");
             println!("cargo:rustc-link-lib=m");
         }
-        Ok("windows") => {
+        "windows" => {
             println!("cargo:rustc-link-lib=ws2_32");
             println!("cargo:rustc-link-lib=ntdll");
             println!("cargo:rustc-link-lib=userenv");

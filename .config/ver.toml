@@ -11,7 +11,6 @@ stage = ["Cargo.lock"]
 [[packages]]
 name = "kyu"
 path = "Cargo.toml"
-prerelease = "rc"
 
 [packages.publish]
 verify = false
@@ -63,6 +62,34 @@ patterns = [
   "kyu-emit-requirement",
   "kyu-macros-requirement",
 ]
+
+[packslip]
+manifest = ".config/packslip.toml"
+attest = true
+
+[assets]
+bin = "kyu"
+
+[[assets.generated]]
+path = "share/usage/{bin}.kdl"
+run = ["{binary}", "--usage-spec"]
+
+[[assets.generated]]
+path = "share/skills/kyu/SKILL.md"
+run = ["{binary}", "skill", "--stub"]
+
+[assets.darwin-arm64.packslip]
+requires = { os_min = "11.0" }
+
+[assets.linux-x64.packslip]
+requires = { glibc_min = "2.39" }
+
+[assets.linux-arm64.packslip]
+requires = { glibc_min = "2.39" }
+
+[assets.linux-x64-musl]
+
+[assets.linux-arm64-musl]
 
 [changelog]
 internal_authors = [

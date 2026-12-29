@@ -82,6 +82,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "kyu"
 path = "src/main.rs"
+doc = false
 
 [lints]
 workspace = true

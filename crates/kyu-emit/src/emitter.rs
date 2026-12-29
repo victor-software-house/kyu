@@ -11,6 +11,7 @@ use kyu_ir::{Definition, DiagnosticEntry, Schema, SchemaId, Shape, StructOpennes
 use proc_macro2::TokenStream;
 use quote::quote;
 
+pub(crate) use self::resolve::format_constraint_rule;
 use self::resolve::{parse_package_attrs, preassign_root_names};
 use crate::{
     EmitError, EmitOutput, EmittedModule,

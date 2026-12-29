@@ -663,6 +663,29 @@ fn garde_reports_sibling_tuple_elements_and_tuple_tail() {
 }
 
 #[rstest]
+#[cfg(feature = "garde")]
+fn garde_prefixes_nested_tuple_positions() {
+    let src = indoc! {"
+        package gnestup
+        #Port: int & >=1 & <=65535
+        #Pair: [#Port, #Port]
+        #Cfg: {
+            pairs: [#Pair, #Pair]
+            tailed: [#Pair, ...#Pair]
+        }
+    "};
+    let schema = extract_pure(src);
+    let emitted = emit_schema(
+        &schema,
+        &Config::default()
+            .with_validation(ValidationMode::Garde)
+            .with_unsupported_rule(UnsupportedRule::Comment),
+    )
+    .expect("nested tuple garde rules should emit with outer prefixes");
+    assert_snapshot!("reg_garde_nested_tuple_prefixes", emitted.source);
+}
+
+#[rstest]
 #[cfg(feature = "newtype-validation")]
 fn newtype_reports_inline_nested_float_string_list_map_tuple_and_pattern_rules() {
     let src = indoc! {r#"

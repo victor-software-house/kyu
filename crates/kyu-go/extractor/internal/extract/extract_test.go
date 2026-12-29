@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -575,5 +576,441 @@ func TestDispatchBoundsAndErrors(t *testing.T) {
 				t.Fatalf("expected timeout *extract.Error, got %v", err)
 			}
 		})
+	})
+
+	t.Run("preserves ref default and stdlib list validators", func(t *testing.T) {
+		t.Parallel()
+		src := heredoc.Doc(`
+			package rules
+			import "list"
+			#Port: int & >=1 & <=65535
+			#Cfg: {
+				port: *8080 | #Port
+				tags: [...string] & list.MinItems(1) & list.MaxItems(5) & list.UniqueItems()
+			}
+		`)
+		schema, err := extract.Source(t.Context(), "rules.cue", src)
+		if err != nil {
+			t.Fatalf("Source failed: %v", err)
+		}
+		cfg, ok := schema.Definitions["rules.#Cfg"].Shape.(ir.StructShape)
+		if !ok || len(cfg.Fields) != 2 {
+			t.Fatalf("unexpected #Cfg shape: %#v", schema.Definitions["rules.#Cfg"].Shape)
+		}
+		portField := cfg.Fields[0]
+		if portField.SchemaID != "rules.#Port" {
+			t.Fatalf("expected port to ref rules.#Port, got %q", portField.SchemaID)
+		}
+		portLit, ok := portField.DefaultLiteral.(ir.IntLiteral)
+		if !ok || portLit.Number != "8080" {
+			t.Fatalf("expected port default 8080, got %#v", portField.DefaultLiteral)
+		}
+		tagsDef := schema.Definitions[cfg.Fields[1].SchemaID]
+		tagsList, ok := tagsDef.Shape.(ir.ListShape)
+		if !ok || tagsList.Rules == nil {
+			t.Fatalf("expected ListShape with rules for tags, got %#v", tagsDef.Shape)
+		}
+		if tagsList.Rules.MinLen == nil || *tagsList.Rules.MinLen != 1 ||
+			tagsList.Rules.MaxLen == nil || *tagsList.Rules.MaxLen != 5 ||
+			!tagsList.Rules.Unique {
+			t.Fatalf("unexpected tags list rules: %+v", tagsList.Rules)
+		}
+	})
+
+	t.Run("merges rules from referenced list definitions", func(t *testing.T) {
+		t.Parallel()
+		src := heredoc.Doc(`
+			package rules
+			import "list"
+			#BaseTags: [...string] & list.MinItems(1)
+			#UniqueTags: #BaseTags & list.UniqueItems()
+			#AliasTags: #UniqueTags
+			#Cfg: {
+				tags: #AliasTags & list.MaxItems(5)
+			}
+		`)
+		schema, err := extract.Source(t.Context(), "ref_list.cue", src)
+		if err != nil {
+			t.Fatalf("Source failed: %v", err)
+		}
+		cfg, ok := schema.Definitions["rules.#Cfg"].Shape.(ir.StructShape)
+		if !ok || len(cfg.Fields) != 1 {
+			t.Fatalf("unexpected #Cfg shape: %#v", schema.Definitions["rules.#Cfg"].Shape)
+		}
+		tagsDef := schema.Definitions[cfg.Fields[0].SchemaID]
+		tagsList, ok := tagsDef.Shape.(ir.ListShape)
+		if !ok || tagsList.Rules == nil {
+			t.Fatalf("expected ListShape with merged rules, got %#v", tagsDef.Shape)
+		}
+		want := &ir.ListRules{
+			MinLen: new(uint64(1)),
+			MaxLen: new(uint64(5)),
+			Unique: true,
+		}
+		if diff := cmp.Diff(want, tagsList.Rules); diff != "" {
+			t.Fatalf("merged list rules mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("emits warning for unsupported list validator", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name    string
+			src     string
+			wantMin *uint64
+		}{
+			{
+				name: "optional field with list.Contains alongside MinItems",
+				src: heredoc.Doc(`
+					package rules
+					import "list"
+					#Cfg: {
+						tags?: [...string] & list.MinItems(1) & list.Contains("x")
+					}
+				`),
+				wantMin: new(uint64(1)),
+			},
+			{
+				name: "optional field with standalone list.Contains",
+				src: heredoc.Doc(`
+					package rules
+					import "list"
+					#Cfg: {
+						tags?: [...string] & list.Contains("x")
+					}
+				`),
+				wantMin: nil,
+			},
+			{
+				name: "required field with list.IsSortedStrings alongside MinItems",
+				src: heredoc.Doc(`
+					package rules
+					import "list"
+					#Cfg: {
+						tags: [...string] & list.MinItems(1) & list.IsSortedStrings()
+					}
+				`),
+				wantMin: new(uint64(1)),
+			},
+			{
+				name: "required field with list.MatchN alongside MinItems",
+				src: heredoc.Doc(`
+					package rules
+					import "list"
+					#Cfg: {
+						tags: [...string] & list.MinItems(1) & list.MatchN(0, "bad")
+					}
+				`),
+				wantMin: new(uint64(1)),
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				schema, err := extract.Source(t.Context(), "unsupported_list.cue", tc.src)
+				if err != nil {
+					t.Fatalf("Source failed: %v", err)
+				}
+				found := false
+				for _, diag := range schema.Diagnostics {
+					if diag.Code == "kyu.go.unsupported_constraint" {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Fatalf("expected kyu.go.unsupported_constraint diagnostic, got %+v", schema.Diagnostics)
+				}
+				cfg, ok := schema.Definitions["rules.#Cfg"].Shape.(ir.StructShape)
+				if !ok || len(cfg.Fields) != 1 {
+					t.Fatalf("unexpected #Cfg shape: %#v", schema.Definitions["rules.#Cfg"].Shape)
+				}
+				tagsList, ok := schema.Definitions[cfg.Fields[0].SchemaID].Shape.(ir.ListShape)
+				if !ok {
+					t.Fatalf("expected ListShape, got %#v", schema.Definitions[cfg.Fields[0].SchemaID].Shape)
+				}
+				var gotMin *uint64
+				if tagsList.Rules != nil {
+					gotMin = tagsList.Rules.MinLen
+				}
+				if diff := cmp.Diff(tc.wantMin, gotMin); diff != "" {
+					t.Fatalf("MinLen mismatch (-want +got):\n%s", diff)
+				}
+			})
+		}
+	})
+
+	t.Run("rejects conflicting list bounds", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name string
+			src  string
+		}{
+			{
+				name: "direct conflict",
+				src: heredoc.Doc(`
+					package rules
+					import "list"
+					#Cfg: {
+						tags: [...string] & list.MinItems(5) & list.MaxItems(2)
+					}
+				`),
+			},
+			{
+				name: "referenced conflict",
+				src: heredoc.Doc(`
+					package rules
+					import "list"
+					#Tags: [...string] & list.MinItems(5)
+					#Cfg: {
+						tags: #Tags & list.MaxItems(2)
+					}
+				`),
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				_, err := extract.Source(t.Context(), "bad_bounds.cue", tc.src)
+				extErr, ok := errors.AsType[*extract.Error](err)
+				if !ok || extErr.Code != "kyu.go.eval_error" {
+					t.Fatalf("expected kyu.go.eval_error, got %v", err)
+				}
+			})
+		}
+	})
+
+	t.Run("unwraps referenced standalone list validators", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name string
+			src  string
+		}{
+			{
+				name: "exported validator definitions",
+				src: heredoc.Doc(`
+					package rules
+					import "list"
+					#MinOne: list.MinItems(1)
+					#Sorted: list.IsSortedStrings()
+					#Cfg: {
+						tags: [...string] & #MinOne & #Sorted
+					}
+				`),
+			},
+			{
+				name: "hidden validator definitions",
+				src: heredoc.Doc(`
+					package rules
+					import "list"
+					_minOne: list.MinItems(1)
+					_sorted: list.IsSortedStrings()
+					#Cfg: {
+						tags: [...string] & _minOne & _sorted
+					}
+				`),
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				schema, err := extract.Source(t.Context(), "ref_validators.cue", tc.src)
+				if err != nil {
+					t.Fatalf("Source failed: %v", err)
+				}
+				cfg, ok := schema.Definitions["rules.#Cfg"].Shape.(ir.StructShape)
+				if !ok || len(cfg.Fields) != 1 {
+					t.Fatalf("unexpected #Cfg shape: %#v", schema.Definitions["rules.#Cfg"].Shape)
+				}
+				tagsList, ok := schema.Definitions[cfg.Fields[0].SchemaID].Shape.(ir.ListShape)
+				if !ok || tagsList.Rules == nil || tagsList.Rules.MinLen == nil || *tagsList.Rules.MinLen != 1 {
+					t.Fatalf("expected MinLen=1 from referenced validator, got %#v", schema.Definitions[cfg.Fields[0].SchemaID].Shape)
+				}
+				found := false
+				for _, diag := range schema.Diagnostics {
+					if diag.Code == "kyu.go.unsupported_constraint" {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Fatalf("expected kyu.go.unsupported_constraint warning for referenced validator, got %+v", schema.Diagnostics)
+				}
+			})
+		}
+	})
+
+	t.Run("keeps concrete list builtins like list.Repeat structural", func(t *testing.T) {
+		t.Parallel()
+		src := heredoc.Doc(`
+			package rules
+			import "list"
+			#Cfg: {
+				tags: [...string] & list.Repeat(["x"], 3) & list.MinItems(1)
+			}
+		`)
+		schema, err := extract.Source(t.Context(), "repeat_list.cue", src)
+		if err != nil {
+			t.Fatalf("Source failed: %v", err)
+		}
+		for _, diag := range schema.Diagnostics {
+			if diag.Code == "kyu.go.unsupported_constraint" {
+				t.Fatalf("unexpected unsupported_constraint diagnostic for concrete list.Repeat: %+v", diag)
+			}
+		}
+		cfg, ok := schema.Definitions["rules.#Cfg"].Shape.(ir.StructShape)
+		if !ok || len(cfg.Fields) != 1 {
+			t.Fatalf("unexpected #Cfg shape: %#v", schema.Definitions["rules.#Cfg"].Shape)
+		}
+		tup, ok := schema.Definitions[cfg.Fields[0].SchemaID].Shape.(ir.TupleShape)
+		if !ok || len(tup.Elements) != 3 {
+			t.Fatalf("expected 3-element TupleShape from list.Repeat, got %#v", schema.Definitions[cfg.Fields[0].SchemaID].Shape)
+		}
+	})
+
+	t.Run("deduplicates layered list reference DAG without exponential blowup", func(t *testing.T) {
+		t.Parallel()
+		var b strings.Builder
+		b.WriteString("package dag\nimport \"list\"\n#L0: [...string] & list.MinItems(1)\n")
+		for i := 1; i <= 24; i++ {
+			b.WriteString("#L")
+			b.WriteString(strconv.Itoa(i))
+			b.WriteString(": #L")
+			b.WriteString(strconv.Itoa(i - 1))
+			b.WriteString(" & #L")
+			b.WriteString(strconv.Itoa(i - 1))
+			b.WriteByte('\n')
+		}
+		b.WriteString("#Cfg: { tags: #L24 & list.MaxItems(5) }\n")
+
+		schema, err := extract.Source(t.Context(), "dag.cue", b.String())
+		if err != nil {
+			t.Fatalf("Source failed: %v", err)
+		}
+		cfg, ok := schema.Definitions["dag.#Cfg"].Shape.(ir.StructShape)
+		if !ok || len(cfg.Fields) != 1 {
+			t.Fatalf("unexpected #Cfg shape: %#v", schema.Definitions["dag.#Cfg"].Shape)
+		}
+		tagsList, ok := schema.Definitions[cfg.Fields[0].SchemaID].Shape.(ir.ListShape)
+		if !ok || tagsList.Rules == nil {
+			t.Fatalf("expected ListShape with rules, got %#v", schema.Definitions[cfg.Fields[0].SchemaID].Shape)
+		}
+		want := &ir.ListRules{
+			MinLen: new(uint64(1)),
+			MaxLen: new(uint64(5)),
+		}
+		if diff := cmp.Diff(want, tagsList.Rules); diff != "" {
+			t.Fatalf("merged DAG list rules mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("multi-kind matchN validator stays AnyShape with warning", func(t *testing.T) {
+		t.Parallel()
+		src := heredoc.Doc(`
+			package rules
+			#Cfg: {
+				val: matchN(1, [int, string])
+			}
+		`)
+		schema, err := extract.Source(t.Context(), "matchn.cue", src)
+		if err != nil {
+			t.Fatalf("Source failed: %v", err)
+		}
+		cfg, ok := schema.Definitions["rules.#Cfg"].Shape.(ir.StructShape)
+		if !ok || len(cfg.Fields) != 1 {
+			t.Fatalf("unexpected #Cfg shape: %#v", schema.Definitions["rules.#Cfg"].Shape)
+		}
+		if _, ok := schema.Definitions[cfg.Fields[0].SchemaID].Shape.(ir.AnyShape); !ok {
+			t.Fatalf("expected AnyShape for multi-kind matchN, got %#v", schema.Definitions[cfg.Fields[0].SchemaID].Shape)
+		}
+		found := false
+		for _, diag := range schema.Diagnostics {
+			if diag.Code == "kyu.go.unsupported_constraint" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected kyu.go.unsupported_constraint warning for matchN, got %+v", schema.Diagnostics)
+		}
+	})
+
+	t.Run("emits warning for scalar unsupported constraint without bounds", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name string
+			src  string
+		}{
+			{name: "int neq", src: `#N: int & !=5`},
+			{
+				name: "strings.HasPrefix",
+				src: heredoc.Doc(`
+					package rules
+					import "strings"
+					#S: string & strings.HasPrefix("x")
+				`),
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				schema, err := extract.Source(t.Context(), "scalar_warn.cue", tc.src)
+				if err != nil {
+					t.Fatalf("Source failed: %v", err)
+				}
+				found := false
+				for _, diag := range schema.Diagnostics {
+					if diag.Code == "kyu.go.unsupported_constraint" {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Fatalf("expected kyu.go.unsupported_constraint warning, got %+v", schema.Diagnostics)
+				}
+			})
+		}
+	})
+
+	t.Run("handles validator-only list conjunction and warns on open tuple list validator", func(t *testing.T) {
+		t.Parallel()
+		src := heredoc.Doc(`
+			package rules
+			import "list"
+			#Bounds: list.MinItems(1) & list.MaxItems(5)
+			#Cfg: {
+				bounded: [...string] & #Bounds
+				openTuple: [string, ...string] & list.MaxItems(3)
+			}
+		`)
+		schema, err := extract.Source(t.Context(), "validator_only.cue", src)
+		if err != nil {
+			t.Fatalf("Source failed: %v", err)
+		}
+		boundsList, ok := schema.Definitions["rules.#Bounds"].Shape.(ir.ListShape)
+		if !ok || boundsList.Rules == nil {
+			t.Fatalf("expected ListShape with rules for #Bounds, got %#v", schema.Definitions["rules.#Bounds"].Shape)
+		}
+		want := &ir.ListRules{MinLen: new(uint64(1)), MaxLen: new(uint64(5))}
+		if diff := cmp.Diff(want, boundsList.Rules); diff != "" {
+			t.Fatalf("#Bounds rules mismatch (-want +got):\n%s", diff)
+		}
+		cfg, ok := schema.Definitions["rules.#Cfg"].Shape.(ir.StructShape)
+		if !ok || len(cfg.Fields) != 2 {
+			t.Fatalf("unexpected #Cfg shape: %#v", schema.Definitions["rules.#Cfg"].Shape)
+		}
+		if _, ok := schema.Definitions[cfg.Fields[1].SchemaID].Shape.(ir.TupleShape); !ok {
+			t.Fatalf("expected TupleShape for openTuple, got %#v", schema.Definitions[cfg.Fields[1].SchemaID].Shape)
+		}
+		found := false
+		for _, diag := range schema.Diagnostics {
+			if diag.Code == "kyu.go.unsupported_constraint" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected kyu.go.unsupported_constraint warning for open tuple list.MaxItems(3), got %+v", schema.Diagnostics)
+		}
 	})
 }

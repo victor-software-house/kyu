@@ -278,7 +278,7 @@ impl ModuleEmitter<'_> {
     }
 }
 
-pub(super) fn format_constraint_rule(rule: &ConstraintRule) -> String {
+pub(crate) fn format_constraint_rule(rule: &ConstraintRule) -> String {
     match rule {
         ConstraintRule::MinFields { count } => format!("struct.MinFields({count})"),
         ConstraintRule::MaxFields { count } => format!("struct.MaxFields({count})"),

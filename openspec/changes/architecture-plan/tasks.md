@@ -53,31 +53,41 @@ Never compile Rust on macOS laptops.
 
 ## Phase 6: `bok`, validation, and `schemars` presets (`KYU-006`)
 
-- [ ] `KYU-006.1` Add first-class `bok` preset (`EnumStr` with single-source `serde`, `Copy` default, `aliases`, `Builder`, `With`, `Getter`, `Partial`) plus `garde`, `TryFrom` newtype, and `schemars` presets; publish next `0.0.1-rc.*` via `OIDC`.
+- [x] `KYU-006.1` Add first-class `bok` preset (`EnumStr` with single-source `serde`, `Copy` default, `aliases`, `Builder`, `With`, `Getter`, `Partial`) plus `garde`, `TryFrom` newtype, and `schemars` presets; publish next `0.0.1-rc.*` via `OIDC`.
   Verify: `rstest`, `insta`, and `trybuild` compile-fail tests pass in CI.
+  - 2026-12-29 UTC: Merged [PR #7][pr-7] (`c6656dc`) with `bok`, `garde`, `TryFrom` newtype, and `schemars` presets plus `trybuild` suites.
+    Published `0.0.1-rc.2` via `OIDC` in [PR #11][pr-11] (`1785598`, [release run `52532277709`][run-52532277709]).
 
 ## Phase 7: CLI, `kyu-macros`, `build-rs`, and `*_tool.cue` (`KYU-007`)
 
-- [ ] `KYU-007.1` Build `kyu-cli` (`kyu` binary on latest `ctl-core` with `App`, `EnvPrefix`, `skill!`/`describe`, `completion`, Usage `KDL`, `--input`, `Diagnostic`/`Text`, `ANSI`-free JSON, `mimalloc` on `musl`, `ctl-fixture`, `[workspace.metadata.size]`, `generate`, `check`, `vet`, `ir dump`, `schema export`, and `init --codegen`).
+- [x] `KYU-007.1` Build `kyu-cli` (`kyu` binary on latest `ctl-core` with `App`, `EnvPrefix`, `skill!`/`describe`, `completion`, Usage `KDL`, `--input`, `Diagnostic`/`Text`, `ANSI`-free JSON, `mimalloc` on `musl`, `ctl-fixture`, `[workspace.metadata.size]`, `generate`, `check`, `vet`, `ir dump`, `schema export`, and `init --codegen`).
   Verify: terminal, JSON, `kyu skill`, `kyu describe`, and `check:size` snapshots pass with zero `ANSI` in JSON mode.
-- [ ] `KYU-007.2` Build IDE-ready `kyu-macros` (`cue_include!` on `kyu-pure` only, pure Rust, zero Go, `CompleteWithBraces`, `const _: fn()` probes), opt-in `build-rs`, and `*_tool.cue` recipe.
+  - 2026-12-29 UTC: Shipped `kyu-cli` in [PR #9][pr-9] (`9dd915c`) with `ctl-core` `App`, `skill!`, `describe`, Usage `KDL`, `ANSI`-free JSON diagnostics, and passing `check:size` budgets.
+- [x] `KYU-007.2` Build IDE-ready `kyu-macros` (`cue_include!` on `kyu-pure` only, pure Rust, zero Go, `CompleteWithBraces`, `const _: fn()` probes), opt-in `build-rs`, and `*_tool.cue` recipe.
   Bootstrap `kyu-cli` and `kyu-macros` locally at `0.0.0` once their code lands, then ship next `0.0.1-rc.*` via `OIDC`.
   Verify: `mise run check:features`, `trybuild` macro tests, example tests, and `mise run check:registry` pass.
+  - 2026-12-29 UTC: Shipped pure-Rust `kyu-macros`, opt-in `build-rs`, and `generate_tool.cue` in [PR #9][pr-9] (`9dd915c`), then published `0.0.1-rc.2` via `OIDC` in [PR #11][pr-11] ([run `52532277709`][run-52532277709]).
 
 ## Phase 8: Round-trip `cue vet`, CLI releases, and `0.0.1` graduation (`KYU-008`)
 
-- [ ] `KYU-008.1` Add end-to-end `cue vet` round-trip tests covering valid and invalid payloads across every preset against real Go `CUE`.
+- [x] `KYU-008.1` Add end-to-end `cue vet` round-trip tests covering valid and invalid payloads across every preset against real Go `CUE`.
   Verify: CI validates every fixture round-trip cleanly.
+  - 2026-12-29 UTC: Added [`vet_roundtrip.rs`][vet-roundtrip] exercising live `cue_include!` presets, bad-input parity, `schemars` `$defs`, `garde` parity, and dynamic Go `list` validators.
 - [ ] `KYU-008.2` Ship signed `packslip` `kyu` CLI GitHub Releases (`linux-x64`, `linux-arm64`, `linux-x64-musl`, `linux-arm64-musl`, `darwin-arm64` bundling `share/skills/kyu/SKILL.md` and `share/usage/kyu.kdl`) and cut `0.0.1` via `verctl` `OIDC`.
   Verify: release workflow ships signed CLI tarballs and verified `0.0.1` crates.io packages.
 
 [tasks]: ../../../tasks.yaml
 [research]: research.md
 [verctl-repo]: https://github.com/victor-software-house/verctl
+[vet-roundtrip]: ../../../crates/kyu/tests/it/vet_roundtrip.rs
 [pr-1]: https://github.com/victor-software-house/kyu/pull/1
 [pr-2]: https://github.com/victor-software-house/kyu/pull/2
 [pr-3]: https://github.com/victor-software-house/kyu/pull/3
 [pr-5]: https://github.com/victor-software-house/kyu/pull/5
 [pr-6]: https://github.com/victor-software-house/kyu/pull/6
+[pr-7]: https://github.com/victor-software-house/kyu/pull/7
 [pr-8]: https://github.com/victor-software-house/kyu/pull/8
+[pr-9]: https://github.com/victor-software-house/kyu/pull/9
+[pr-11]: https://github.com/victor-software-house/kyu/pull/11
 [run-52505390223]: https://github.com/victor-software-house/kyu/actions/runs/52505390223
+[run-52532277709]: https://github.com/victor-software-house/kyu/actions/runs/52532277709
