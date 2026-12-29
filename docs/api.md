@@ -348,6 +348,8 @@ Published workspace crates receive plain checked-in `.rs` modules with zero `kyu
 
 ### `codegen/Cargo.toml`
 
+Add `kyu` at the latest release with `cargo add --manifest-path codegen/Cargo.toml kyu --features bok,newtype-validation` (append `,go` only for dynamic `CUE` comprehensions, `OCI` modules, or stdlib calls):
+
 ```toml
 [package]
 name = "my-repo-codegen"
@@ -356,10 +358,6 @@ edition = "2024"
 publish = false
 
 [workspace]
-
-[dependencies]
-kyu = { version = "<latest>", features = ["bok", "newtype-validation"] }
-# Add "go" only for dynamic `CUE` comprehensions, `OCI` modules, or stdlib calls.
 ```
 
 ### `codegen/src/main.rs`
