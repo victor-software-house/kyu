@@ -10,6 +10,8 @@ note: >-
   matches), `Option`/`Result` combinators (`.and_then`, `.map`, `.transpose`,
   `?`), or a small focused helper.
 ignores:
+  - "generated/schemas/**"
+  - "crates/kyu-config/src/generated.rs"
   - "tests/fixtures/**"
   - "crates/*/tests/fixtures/**"
 rule:

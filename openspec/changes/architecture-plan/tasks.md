@@ -11,8 +11,9 @@ Never compile Rust on macOS laptops.
   - 2026-12-28 UTC: Verified all 7 repos, `rscue-parser` (~16 crates) vs `rscue-evaluator` (210 crates), `cue` v0.18.1 (23 MB), and `kyu` HTTP 404 on crates.io.
 - [x] `KYU-001.2` Author locked OpenSpec proposal, design, specs, decisions, and `tasks.yaml` (including `KYU-009` horizon row).
   Verify: `mise run specs`, `mise run specs:budget`, `lint:md`, `lint:prose`, and `qctl check` pass.
-- [ ] `KYU-001.3` Operator reviews and approves the locked plan PR on `victor-software-house/kyu` before scaffolding starts.
+- [x] `KYU-001.3` Operator reviews and approves the locked plan PR on `victor-software-house/kyu` before scaffolding starts.
   Verify: operator approval recorded on the plan PR and the plan PR merged to `main`.
+  - 2026-12-29 UTC: Operator approved [PR #1][pr-1] and it merged to `main` at `83e99d0` with all checks green and zero open threads.
 
 ## Phase 2: Workspace scaffold and `verctl` wiring (`KYU-002`)
 
@@ -64,3 +65,4 @@ Never compile Rust on macOS laptops.
 [tasks]: ../../../tasks.yaml
 [research]: research.md
 [verctl-repo]: https://github.com/victor-software-house/verctl
+[pr-1]: https://github.com/victor-software-house/kyu/pull/1

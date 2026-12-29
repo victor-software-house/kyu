@@ -348,7 +348,8 @@ Published workspace crates receive plain checked-in `.rs` modules with zero `kyu
 
 ### `codegen/Cargo.toml`
 
-Add `kyu` at the latest release with `cargo add --manifest-path codegen/Cargo.toml kyu --features bok,newtype-validation` (append `,go` only for dynamic `CUE` comprehensions, `OCI` modules, or stdlib calls):
+Create `codegen/Cargo.toml` and `codegen/src/main.rs` first.
+Then run `cargo add --manifest-path codegen/Cargo.toml kyu --features bok,newtype-validation` to add the latest `kyu` release (append `,go` only for dynamic `CUE` comprehensions, `OCI` modules, or stdlib calls):
 
 ```toml
 [package]

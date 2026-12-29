@@ -10,6 +10,8 @@ note: >-
   `#[error("... {field} ...")]` so callers and tests match on data rather than
   substrings.
 ignores:
+  - "generated/schemas/**"
+  - "crates/kyu-config/src/generated.rs"
   - "tests/fixtures/**"
   - "crates/*/tests/fixtures/**"
 rule:

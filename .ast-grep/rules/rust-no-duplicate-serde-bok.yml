@@ -11,6 +11,8 @@ note: >-
   alias/try_from)] attributes so wire strings cannot drift. Enums that also
   derive JsonSchema are exempt.
 ignores:
+  - "generated/schemas/**"
+  - "crates/kyu-config/src/generated.rs"
   - "tests/fixtures/**"
   - "crates/*/tests/fixtures/**"
 rule:

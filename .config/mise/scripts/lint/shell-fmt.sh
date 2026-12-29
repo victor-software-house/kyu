@@ -16,6 +16,8 @@ shebang="^#!${ws}*(/usr/bin/env${ws}+(-S${ws}+)?|/(usr/)?(local/)?bin/)(ba)?sh($
 generated_globs=(
   'target/*'
   'CHANGELOG.md'
+  'generated/schemas/*'
+  'crates/kyu-config/src/generated.rs'
   'tests/fixtures/*'
   'crates/*/tests/fixtures/*'
 )
@@ -62,6 +64,8 @@ else
   git ls-files -z -- \
     ':(exclude,glob)target/**' \
     ':(exclude,glob)CHANGELOG.md' \
+    ':(exclude,glob)generated/schemas/**' \
+    ':(exclude,glob)crates/kyu-config/src/generated.rs' \
     ':(exclude,glob)tests/fixtures/**' \
     ':(exclude,glob)crates/*/tests/fixtures/**' >"$list"
   while IFS= read -r -d '' file; do

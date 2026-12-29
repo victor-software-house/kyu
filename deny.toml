@@ -46,6 +46,15 @@ deny = [
     { crate = "structural-convert", reason = "compose structs or use bok::Partial instead of shadow DTO mappers" },
     { crate = "struct-mapper", reason = "compose structs or use bok::Partial instead of shadow DTO mappers" },
     { crate = "frunk", reason = "compose structs or use bok::Partial instead of shadow DTO mappers" },
+    { crate = "syn@1", reason = "use syn 3" },
+    { crate = "syn@2", reason = "use syn 3" },
+    { crate = "ctl-core", wrappers = ["kyu-cli"], reason = "CLI framework stays isolated in kyu-cli" },
+    { crate = "rscue-parser", wrappers = ["kyu-pure"], reason = "CUE parser stays private inside kyu-pure" },
+    { crate = "rscue-core", wrappers = ["kyu-pure", "rscue-parser"], reason = "CUE AST core stays private inside kyu-pure" },
+]
+skip = [
+    { crate = "windows-link@0.2", reason = "windows-sys 0.61 requires windows-link 0.2 while rustix 1.1.7 requires windows-sys 0.101 and windows-link 0.101" },
+    { crate = "windows-sys@0.61", reason = "errno 0.3.15, tempfile 3.27.0, is_executable 1.0.6, and terminal_size 0.4.4 require windows-sys 0.61 while rustix 1.1.7 requires windows-sys 0.101" },
 ]
 
 # Declarations repeated outside [workspace.dependencies], and unused entries.

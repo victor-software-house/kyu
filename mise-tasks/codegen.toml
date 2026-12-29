@@ -1,0 +1,23 @@
+[codegen]
+description = "Regenerate kyu-config defaults and grammar modules from codegen/schema/"
+run = "cargo run --locked --manifest-path codegen/Cargo.toml"
+env = { CARGO_TARGET_DIR = "codegen/target" }
+
+["codegen:drift"]
+description = "Fail when generated kyu-config sources are out of date"
+run = "cargo run --locked --manifest-path codegen/Cargo.toml -- --check"
+env = { CARGO_TARGET_DIR = "codegen/target" }
+
+["codegen:lint"]
+description = "Lint kyu-codegen with Clippy"
+run = "cargo clippy --locked --manifest-path codegen/Cargo.toml --all-targets -- -D warnings"
+env = { CARGO_TARGET_DIR = "codegen/target" }
+
+["codegen:test"]
+description = "Run kyu-codegen unit and snapshot tests"
+run = "cargo test --locked --manifest-path codegen/Cargo.toml"
+env = { CARGO_TARGET_DIR = "codegen/target" }
+
+["codegen:check"]
+description = "Verify kyu-codegen drift, lints, and tests"
+depends = ["codegen:drift", "codegen:lint", "codegen:test"]

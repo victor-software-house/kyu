@@ -3,22 +3,8 @@ schema_version: 6
 style:
   timezone: "-03:00"
 prefix: KYU
-active: KYU-001
+active: KYU-002
 queue:
-  - id: KYU-001
-    title: Approve locked kyu architecture, frontends, and crate layout
-    scope: openspec, tasks.yaml, docs
-    outcome: >-
-      Locked OpenSpec architecture plan, kyu crate family, zero-FFI kyu-pure
-      frontend, opt-in source-built kyu-go frontend, first-class kyu::codegen
-      and kyu-macros workflows, caller-scoped config, bok presets, and
-      research.md are approved before implementation.
-    blocked_by: []
-    acceptance:
-      - mise run specs, specs:budget, lint:md, lint:typos, lint:prose, and qctl check pass
-      - Operator approves the plan PR on victor-software-house/kyu before scaffolding starts
-    plan: openspec/changes/architecture-plan/proposal.md
-
   - id: KYU-002
     title: Scaffold kyu workspace crates, codegen, schemas, and verctl config
     scope: Cargo.toml, crates, codegen, schemas, generated/schemas, .config/ver.toml, .config/packslip.toml
@@ -29,8 +15,7 @@ queue:
       rscue-parser to kyu-pure through wrappers without wrapping quote or syn 3),
       .config/ver.toml, .config/packslip.toml, and OIDC release.yml pass CI
       without publishing empty namesquatting stubs.
-    blocked_by:
-      - KYU-001
+    blocked_by: []
     acceptance:
       - mise run verify, codegen:check, and check:schemas pass in CI
       - verctl config and OIDC release workflow pass checks
@@ -137,7 +122,21 @@ queue:
       - Release workflow publishes checksum-verified CLI tarballs and 0.0.1 crates
     plan: openspec/changes/architecture-plan/proposal.md
 
-archive: []
+archive:
+  - id: KYU-001
+    title: Approve locked kyu architecture, frontends, and crate layout
+    scope: openspec, tasks.yaml, docs
+    completed: "2026-12-28T23:47:13"
+    outcome: >-
+      Locked OpenSpec architecture plan, kyu crate family, zero-FFI kyu-pure
+      frontend, opt-in source-built kyu-go frontend, first-class kyu::codegen
+      and kyu-macros workflows, caller-scoped config, bok presets, and
+      research.md merged on PR #1.
+    evidence:
+      - PR #1 merged at 83e99d0; all CI checks passed with zero open threads
+    links:
+      - https://github.com/victor-software-house/kyu/pull/1
+    plan: openspec/changes/architecture-plan/proposal.md
 
 horizon:
   - id: KYU-009

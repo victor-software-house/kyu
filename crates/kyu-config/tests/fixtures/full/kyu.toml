@@ -1,0 +1,27 @@
+config = ".config/kyu.toml"
+backend = "go"
+preset = "bok"
+layout = "single-file"
+vis = "pub(crate)"
+closed_structs = "allow"
+open_structs = "ignore"
+int_default = "i64"
+string_type = "Box<str>"
+bytes_type = "Box<[u8]>"
+list_type = "BoxSlice"
+bool_mode = "param"
+recursive = "arc"
+non_exhaustive = true
+nullable_optional = "double-option"
+validation = "newtype"
+schemars = true
+emit_docs = false
+emit_defaults = false
+unsupported_rule = "error"
+extra_derives = ["PartialOrd", "Ord"]
+header = ["// custom header"]
+
+[[targets]]
+schema = "schemas/service.cue"
+out_dir = "src/generated"
+package = "service"

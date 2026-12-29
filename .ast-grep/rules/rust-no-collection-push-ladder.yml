@@ -9,6 +9,8 @@ note: >-
   `HashMap::from([...])`, `HashSet::from([...])`) or `.extend([...])` so static
   structure is readable at a glance.
 ignores:
+  - "generated/schemas/**"
+  - "crates/kyu-config/src/generated.rs"
   - "tests/fixtures/**"
   - "crates/*/tests/fixtures/**"
 utils:

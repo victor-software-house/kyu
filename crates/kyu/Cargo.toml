@@ -14,5 +14,33 @@ categories = ["development-tools", "config"]
 all-features = true
 rustdoc-args = ["--cap-lints", "warn"]
 
+[features]
+default = ["ir", "config", "pure", "emit", "codegen"]
+ir = ["dep:kyu-ir"]
+config = ["dep:kyu-config"]
+pure = ["ir", "dep:kyu-extract", "kyu-extract/pure"]
+emit = ["ir", "config", "dep:kyu-emit"]
+codegen = ["ir", "config", "pure", "emit"]
+go = ["ir", "dep:kyu-extract", "kyu-extract/go"]
+vet = ["go", "kyu-extract/vet"]
+bok = ["emit", "kyu-emit/bok"]
+garde = ["emit", "kyu-emit/garde"]
+newtype-validation = ["emit", "kyu-emit/newtype-validation"]
+schemars = ["emit", "kyu-emit/schemars"]
+macros = ["dep:kyu-macros"]
+build-rs = ["ir", "config", "pure", "emit"]
+diagnostics = []
+
+[dependencies]
+kyu-config = { workspace = true, optional = true, features = ["std", "toml"] }
+kyu-emit = { workspace = true, optional = true, features = ["serde"] }
+kyu-extract = { workspace = true, optional = true }
+kyu-ir = { workspace = true, optional = true, features = ["std"] }
+kyu-macros = { workspace = true, optional = true, features = ["pure"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+rstest.workspace = true
+
 [lints]
 workspace = true

@@ -1,0 +1,43 @@
+[package]
+name = "kyu-macros"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Pure-Rust IDE-ready cue_include! proc-macro for kyu"
+keywords = ["cue", "proc-macro", "codegen", "schema", "rust"]
+categories = ["development-tools::procedural-macro-helpers"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cap-lints", "warn"]
+
+[lib]
+proc-macro = true
+
+[features]
+default = ["pure"]
+pure = []
+bok = ["kyu-emit/bok"]
+garde = ["kyu-emit/garde"]
+newtype-validation = ["kyu-emit/newtype-validation"]
+schemars = ["kyu-emit/schemars"]
+
+[dependencies]
+kyu-config = { workspace = true, features = ["std"] }
+kyu-emit = { workspace = true, features = ["serde"] }
+kyu-ir = { workspace = true, features = ["std"] }
+kyu-pure = { workspace = true, features = ["std"] }
+proc-macro2 = { workspace = true, features = ["proc-macro"] }
+quote = { workspace = true, features = ["proc-macro"] }
+syn = { workspace = true, features = ["parsing"] }
+
+[dev-dependencies]
+ctl-fixture.workspace = true
+insta = { workspace = true, features = ["filters"] }
+rstest.workspace = true
+
+[lints]
+workspace = true

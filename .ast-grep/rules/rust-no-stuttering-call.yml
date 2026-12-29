@@ -8,6 +8,8 @@ note: >-
   directly so the dependency is listed in imports and the call site does not
   repeat its module name.
 ignores:
+  - "generated/schemas/**"
+  - "crates/kyu-config/src/generated.rs"
   - "tests/fixtures/**"
   - "crates/*/tests/fixtures/**"
 rule:

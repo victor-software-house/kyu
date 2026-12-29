@@ -13,6 +13,8 @@ ignores:
   - "**/tests/**"
   - "**/benches/**"
   - "**/examples/**"
+  - "generated/schemas/**"
+  - "crates/kyu-config/src/generated.rs"
   - "tests/fixtures/**"
   - "crates/*/tests/fixtures/**"
 rule:

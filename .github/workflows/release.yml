@@ -1,0 +1,30 @@
+name: Release
+
+# Registers verctl's reusable release workflow on main via workflow_dispatch first.
+# The push trigger and .config/ver.toml land next, once release.yml is on main.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-caller-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  release:
+    permissions:
+      contents: write # tags, Releases, and verctl/release/main
+      pull-requests: write # the Version PR
+      id-token: write # crates.io trusted publishing and release mirror
+      attestations: write # attest tarballs signed into packslip
+    uses: victor-software-house/verctl/.github/workflows/release.yml@becb4dfefcf8fdf64c23a69694fc1cd58ccdedb7 # main, 2026-12-29
+    with:
+      mise-version: 2026.12.20
+      mise-env: ci,release
+      crates-io-trusted-publishing: true
+    secrets:
+      app-client-id: ${{ secrets.CHANGESET_VERSION_APP_CLIENT_ID }}
+      app-private-key: ${{ secrets.CHANGESET_VERSION_APP_PRIVATE_KEY }}
+      release-mirror-url: ${{ secrets.RELEASE_MIRROR_URL }}
+      release-mirror-ci-key: ${{ secrets.RELEASE_MIRROR_CI_KEY }}

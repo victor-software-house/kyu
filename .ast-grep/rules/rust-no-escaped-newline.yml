@@ -11,6 +11,8 @@ note: >-
   newlines like "1.2.3\n", CRLF fixtures with \r, raw strings, and a single
   '\n' push stay allowed.
 ignores:
+  - "generated/schemas/**"
+  - "crates/kyu-config/src/generated.rs"
   - "tests/fixtures/**"
   - "crates/*/tests/fixtures/**"
 utils:

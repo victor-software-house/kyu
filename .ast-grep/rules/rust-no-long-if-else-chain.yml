@@ -9,6 +9,8 @@ note: >-
   on a tuple or a small two-variant enum), `Option`/`Result` combinators, or a
   lookup table.
 ignores:
+  - "generated/schemas/**"
+  - "crates/kyu-config/src/generated.rs"
   - "tests/fixtures/**"
   - "crates/*/tests/fixtures/**"
 rule:

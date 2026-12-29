@@ -7,6 +7,12 @@ version = "0.52.0"
 backend = "github:obi1kenobi/cargo-semver-checks"
 specifiers = ["0.52.0"]
 
+[tools."github:obi1kenobi/cargo-semver-checks"."platforms.linux-arm64"]
+checksum = "sha256:86fa1e039a2ae58b440cc13e509c1e0667eee53aa561bb1fc13a0854841c62d4"
+checksum_source = "mise-versions"
+url = "https://github.com/obi1kenobi/cargo-semver-checks/releases/download/v0.52.0/cargo-semver-checks-aarch64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/obi1kenobi/cargo-semver-checks/releases/assets/821018890"
+
 [tools."github:obi1kenobi/cargo-semver-checks"."platforms.linux-x64"]
 checksum = "sha256:3240d156a489369b42e17dddced9cb4bb3e976dc4a84ab1d93e46e47115e0e4b"
 checksum_source = "mise-versions"

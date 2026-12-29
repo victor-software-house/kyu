@@ -9,6 +9,8 @@ note: >-
   line. Guarded match arms lower to identical MIR and LLVM IR with flatter control
   flow.
 ignores:
+  - "generated/schemas/**"
+  - "crates/kyu-config/src/generated.rs"
   - "tests/fixtures/**"
   - "crates/*/tests/fixtures/**"
 rule:

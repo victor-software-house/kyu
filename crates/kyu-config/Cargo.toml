@@ -1,0 +1,46 @@
+[package]
+name = "kyu-config"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Caller-scoped multi-format configuration and @rust(...) attribute parser for kyu"
+keywords = ["cue", "config", "toml", "yaml", "codegen"]
+categories = ["config", "development-tools"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cap-lints", "warn"]
+
+[features]
+default = ["std", "toml"]
+std = []
+toml = ["std", "serde", "dep:toml"]
+yaml = ["std", "serde", "dep:vsh-serde-saphyr"]
+json = ["std", "serde", "dep:serde_json"]
+cue = ["std"]
+cargo-metadata = ["std", "toml"]
+serde = ["dep:serde", "serde?/std"]
+schema = ["dep:schemars", "std", "serde"]
+bok = ["dep:bok"]
+
+[dependencies]
+bok = { workspace = true, optional = true, features = ["enum-str", "with"] }
+schemars = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+thiserror.workspace = true
+toml = { workspace = true, optional = true }
+vsh-serde-saphyr = { workspace = true, optional = true }
+
+[dev-dependencies]
+ctl-fixture.workspace = true
+indoc.workspace = true
+insta.workspace = true
+rstest.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

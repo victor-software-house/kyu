@@ -9,6 +9,8 @@ note: >-
   or as_str directly at call sites (or use FromStr / Display). Trait impls are
   exempt.
 ignores:
+  - "generated/schemas/**"
+  - "crates/kyu-config/src/generated.rs"
   - "tests/fixtures/**"
   - "crates/*/tests/fixtures/**"
 rule:

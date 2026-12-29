@@ -6,6 +6,8 @@
 exclude = [
   "target/**",
   "CHANGELOG.md",
+  "generated/schemas/**",
+  "crates/kyu-config/src/generated.rs",
   "tests/fixtures/**",
   "crates/*/tests/fixtures/**",
   "openspec/schemas/**",

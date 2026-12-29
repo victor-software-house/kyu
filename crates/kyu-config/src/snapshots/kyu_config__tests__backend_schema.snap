@@ -1,0 +1,21 @@
+---
+source: crates/kyu-config/src/tests.rs
+expression: backend
+---
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Backend",
+  "description": "Pure-Rust or Go extraction backend.",
+  "oneOf": [
+    {
+      "description": "Pure-Rust frontend (`kyu-pure`).",
+      "type": "string",
+      "const": "pure"
+    },
+    {
+      "description": "Opt-in Go `cuelang.org/go` frontend (`kyu-go`).",
+      "type": "string",
+      "const": "go"
+    }
+  ]
+}

@@ -9,6 +9,8 @@ note: >-
   at the top of the module (aliasing with `as` when needed) instead of spelling
   out `a::b::c` or `generated::client::Error::Decode` inline.
 ignores:
+  - "generated/schemas/**"
+  - "crates/kyu-config/src/generated.rs"
   - "tests/fixtures/**"
   - "crates/*/tests/fixtures/**"
 rule:

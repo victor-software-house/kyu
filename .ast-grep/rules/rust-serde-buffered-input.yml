@@ -9,6 +9,8 @@ note: >-
   misplaces errors, and defeats deny_unknown_fields. Use an externally tagged
   enum or a nested struct instead.
 ignores:
+  - "generated/schemas/**"
+  - "crates/kyu-config/src/generated.rs"
   - "tests/fixtures/**"
   - "crates/*/tests/fixtures/**"
 utils:

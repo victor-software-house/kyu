@@ -1,0 +1,223 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$defs": {
+        "BackendChoice": {
+            "description": "Extraction backend selection.",
+            "enum": [
+                "pure",
+                "go"
+            ]
+        },
+        "BoolModeChoice": {
+            "description": "Boolean setter policy for `bok` builders and `With` methods.",
+            "enum": [
+                "flag",
+                "param"
+            ]
+        },
+        "BytesTypeChoice": {
+            "description": "Owned Rust bytes representation.",
+            "enum": [
+                "Vec<u8>",
+                "Box<[u8]>"
+            ]
+        },
+        "ClosedStructsChoice": {
+            "description": "Serde handling for closed `#Def` structs.",
+            "enum": [
+                "deny",
+                "allow"
+            ]
+        },
+        "IntDefaultChoice": {
+            "description": "Default Rust integer selection strategy.",
+            "enum": [
+                "i64",
+                "i128",
+                "narrowest"
+            ]
+        },
+        "LayoutChoice": {
+            "description": "Generated Rust file layout.",
+            "enum": [
+                "single-file",
+                "module-per-pkg",
+                "module-per-def"
+            ]
+        },
+        "ListTypeChoice": {
+            "description": "Sequence container type.",
+            "enum": [
+                "Vec",
+                "BoxSlice"
+            ]
+        },
+        "NullableOptionalChoice": {
+            "description": "Strategy for fields that are both optional (`?`) and nullable (`null | T`).",
+            "enum": [
+                "option",
+                "double-option"
+            ]
+        },
+        "OpenStructsChoice": {
+            "description": "Handling for open (`...`) structs.",
+            "enum": [
+                "flatten",
+                "ignore",
+                "error"
+            ]
+        },
+        "PresetChoice": {
+            "description": "Emitter derive and ergonomics preset.",
+            "enum": [
+                "serde",
+                "bok"
+            ]
+        },
+        "RecursiveChoice": {
+            "description": "Strategy for breaking recursive schema cycles.",
+            "enum": [
+                "box",
+                "arc",
+                "error"
+            ]
+        },
+        "StringTypeChoice": {
+            "description": "Owned Rust string representation.",
+            "enum": [
+                "String",
+                "Box<str>",
+                "Arc<str>"
+            ]
+        },
+        "UnsupportedRuleChoice": {
+            "description": "Behavior when a CUE constraint cannot map directly to Rust.",
+            "enum": [
+                "warn",
+                "error",
+                "comment"
+            ]
+        },
+        "ValidationChoice": {
+            "description": "Runtime validation enforcement mode.",
+            "enum": [
+                "none",
+                "garde",
+                "newtype"
+            ]
+        },
+        "VisibilityChoice": {
+            "description": "Rust item visibility for generated types and fields.",
+            "enum": [
+                "pub",
+                "pub(crate)",
+                "private"
+            ]
+        }
+    },
+    "type": "object",
+    "description": "Root schema for `codegen/schema/defaults.toml`.",
+    "additionalProperties": false,
+    "properties": {
+        "defaults": {
+            "type": "object",
+            "description": "Built-in default values for every config knob.",
+            "additionalProperties": false,
+            "properties": {
+                "backend": {
+                    "$ref": "#/$defs/BackendChoice"
+                },
+                "bool_mode": {
+                    "$ref": "#/$defs/BoolModeChoice"
+                },
+                "bytes_type": {
+                    "$ref": "#/$defs/BytesTypeChoice"
+                },
+                "closed_structs": {
+                    "$ref": "#/$defs/ClosedStructsChoice"
+                },
+                "emit_defaults": {
+                    "type": "boolean"
+                },
+                "emit_docs": {
+                    "type": "boolean"
+                },
+                "int_default": {
+                    "$ref": "#/$defs/IntDefaultChoice"
+                },
+                "layout": {
+                    "$ref": "#/$defs/LayoutChoice"
+                },
+                "list_type": {
+                    "$ref": "#/$defs/ListTypeChoice"
+                },
+                "non_exhaustive": {
+                    "type": "boolean"
+                },
+                "nullable_optional": {
+                    "$ref": "#/$defs/NullableOptionalChoice"
+                },
+                "open_structs": {
+                    "$ref": "#/$defs/OpenStructsChoice"
+                },
+                "preset": {
+                    "$ref": "#/$defs/PresetChoice"
+                },
+                "recursive": {
+                    "$ref": "#/$defs/RecursiveChoice"
+                },
+                "schemars": {
+                    "type": "boolean"
+                },
+                "string_type": {
+                    "$ref": "#/$defs/StringTypeChoice"
+                },
+                "unsupported_rule": {
+                    "$ref": "#/$defs/UnsupportedRuleChoice"
+                },
+                "validation": {
+                    "$ref": "#/$defs/ValidationChoice"
+                },
+                "vis": {
+                    "$ref": "#/$defs/VisibilityChoice"
+                }
+            },
+            "required": [
+                "backend",
+                "bool_mode",
+                "bytes_type",
+                "closed_structs",
+                "emit_defaults",
+                "emit_docs",
+                "int_default",
+                "layout",
+                "list_type",
+                "non_exhaustive",
+                "nullable_optional",
+                "open_structs",
+                "preset",
+                "recursive",
+                "schemars",
+                "string_type",
+                "unsupported_rule",
+                "validation",
+                "vis"
+            ]
+        },
+        "known_keys": {
+            "type": "array",
+            "description": "Canonical top-level config keys accepted by `kyu-config`.",
+            "items": {
+                "type": "string",
+                "not": {
+                    "const": ""
+                }
+            },
+            "minItems": 1
+        }
+    },
+    "required": [
+        "defaults",
+        "known_keys"
+    ]
+}

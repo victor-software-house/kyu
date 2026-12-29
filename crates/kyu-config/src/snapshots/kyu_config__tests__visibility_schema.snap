@@ -1,0 +1,26 @@
+---
+source: crates/kyu-config/src/tests.rs
+expression: vis
+---
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Visibility",
+  "description": "Rust visibility applied to emitted items and fields.",
+  "oneOf": [
+    {
+      "description": "Public (`pub`).",
+      "type": "string",
+      "const": "pub"
+    },
+    {
+      "description": "Crate-visible (`pub(crate)`).",
+      "type": "string",
+      "const": "pub(crate)"
+    },
+    {
+      "description": "Module-private.",
+      "type": "string",
+      "const": "private"
+    }
+  ]
+}

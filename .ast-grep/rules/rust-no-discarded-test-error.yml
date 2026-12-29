@@ -14,6 +14,8 @@ ignores:
   - "**/tests/it/common/**"
   - "**/fixture.rs"
   - "**/ctl-fixture/**"
+  - "generated/schemas/**"
+  - "crates/kyu-config/src/generated.rs"
   - "tests/fixtures/**"
   - "crates/*/tests/fixtures/**"
 utils:

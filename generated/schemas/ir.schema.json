@@ -1,0 +1,137 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$defs": {
+        "DiagnosticEntry": {
+            "type": "object",
+            "description": "Structured extraction diagnostic carried alongside the IR.",
+            "additionalProperties": false,
+            "properties": {
+                "code": {
+                    "type": "string",
+                    "description": "Dot-namespaced machine code (`kyu.<domain>.<reason>`).",
+                    "not": {
+                        "const": ""
+                    }
+                },
+                "hint": {
+                    "type": "string",
+                    "description": "Optional recovery hint.",
+                    "not": {
+                        "const": ""
+                    }
+                },
+                "message": {
+                    "type": "string",
+                    "description": "Concise lowercase diagnostic message.",
+                    "not": {
+                        "const": ""
+                    }
+                },
+                "severity": {
+                    "description": "Severity level.",
+                    "$ref": "#/$defs/DiagnosticSeverity"
+                },
+                "span": {
+                    "description": "Optional source span.",
+                    "$ref": "#/$defs/SourceSpan"
+                }
+            },
+            "required": [
+                "code",
+                "message",
+                "severity"
+            ]
+        },
+        "DiagnosticSeverity": {
+            "description": "Severity level for extraction diagnostics.",
+            "enum": [
+                "error",
+                "warning",
+                "note"
+            ]
+        },
+        "SourceSpan": {
+            "type": "object",
+            "description": "Source file location span in UTF-8 byte offsets and 1-based line/column coordinates.",
+            "additionalProperties": false,
+            "properties": {
+                "byte_end": {
+                    "type": "integer",
+                    "description": "Exclusive end UTF-8 byte offset."
+                },
+                "byte_start": {
+                    "type": "integer",
+                    "description": "Start UTF-8 byte offset.",
+                    "minimum": 0
+                },
+                "column": {
+                    "type": "integer",
+                    "description": "1-based start column.",
+                    "minimum": 1
+                },
+                "file": {
+                    "type": "string",
+                    "description": "Repository-relative or logical source path.",
+                    "not": {
+                        "const": ""
+                    }
+                },
+                "line": {
+                    "type": "integer",
+                    "description": "1-based start line.",
+                    "minimum": 1
+                }
+            },
+            "required": [
+                "byte_end",
+                "byte_start",
+                "column",
+                "file",
+                "line"
+            ]
+        }
+    },
+    "type": "object",
+    "description": "Versioned lossless Schema IR (`ir_version: 1`).",
+    "additionalProperties": false,
+    "properties": {
+        "cue_version": {
+            "type": "string",
+            "description": "Evaluated CUE toolchain or language version tag.",
+            "not": {
+                "const": ""
+            }
+        },
+        "diagnostics": {
+            "type": "array",
+            "description": "Diagnostics collected during extraction.",
+            "items": {
+                "$ref": "#/$defs/DiagnosticEntry"
+            }
+        },
+        "ir_version": {
+            "description": "Wire schema format version.",
+            "const": 1
+        },
+        "module_path": {
+            "type": "string",
+            "description": "CUE module path when loaded from a module."
+        },
+        "roots": {
+            "type": "array",
+            "description": "Root definition IDs emitted by default.",
+            "items": {
+                "type": "string",
+                "not": {
+                    "const": ""
+                }
+            }
+        }
+    },
+    "required": [
+        "cue_version",
+        "diagnostics",
+        "ir_version",
+        "roots"
+    ]
+}

@@ -1,0 +1,36 @@
+[package]
+name = "kyu-ir"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Versioned lossless CUE schema intermediate representation for kyu"
+keywords = ["cue", "cuelang", "schema", "ir", "codegen"]
+categories = ["development-tools", "data-structures"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cap-lints", "warn"]
+
+[features]
+default = ["std"]
+alloc = ["serde?/alloc"]
+std = ["alloc", "serde?/std"]
+serde = ["dep:serde"]
+schema = ["dep:schemars", "std", "serde"]
+bok = ["dep:bok"]
+
+[dependencies]
+bok = { workspace = true, optional = true, features = ["builder", "getter"] }
+schemars = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+insta.workspace = true
+rstest.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

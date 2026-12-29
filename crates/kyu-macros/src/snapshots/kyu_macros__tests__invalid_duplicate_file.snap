@@ -1,0 +1,5 @@
+---
+source: crates/kyu-macros/src/tests.rs
+expression: rendered
+---
+:: core :: compile_error ! { "duplicate `file` option" }

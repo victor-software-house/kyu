@@ -12,6 +12,8 @@ note: >-
   as ", " or "\r\n", repeat arrays such as ["x"; 3].join("\n"), and
   owned-literal + dynamic expressions stay allowed.
 ignores:
+  - "generated/schemas/**"
+  - "crates/kyu-config/src/generated.rs"
   - "tests/fixtures/**"
   - "crates/*/tests/fixtures/**"
 utils:

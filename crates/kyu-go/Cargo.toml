@@ -1,0 +1,30 @@
+[package]
+name = "kyu-go"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Opt-in Go cuelang.org/go CUE extraction and cue vet backend for kyu"
+keywords = ["cue", "cuelang", "go", "schema", "vet"]
+categories = ["development-tools", "external-ffi-bindings"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cap-lints", "warn"]
+
+[features]
+default = ["std"]
+std = ["kyu-ir/std"]
+vet = ["std"]
+
+[dependencies]
+kyu-ir = { workspace = true, features = ["std"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+rstest.workspace = true
+
+[lints]
+workspace = true

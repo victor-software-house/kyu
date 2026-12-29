@@ -9,6 +9,8 @@ note: >-
   Use #[derive(bok::Defaults)] with #[bok(source = "...")] to embed typed
   defaults at compile time.
 ignores:
+  - "generated/schemas/**"
+  - "crates/kyu-config/src/generated.rs"
   - "tests/fixtures/**"
   - "crates/*/tests/fixtures/**"
 rule:

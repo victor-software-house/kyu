@@ -1,0 +1,81 @@
+[package]
+name = "kyu-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Command-line interface for kyu CUE-to-Rust code generation"
+keywords = ["cue", "cuelang", "cli", "codegen", "schema"]
+categories = ["command-line-utilities", "development-tools"]
+autotests = false
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cap-lints", "warn"]
+
+[features]
+default = [
+  "pure",
+  "go",
+  "bok",
+  "garde",
+  "newtype-validation",
+  "schemars",
+  "vet",
+  "diagnostics",
+]
+pure = ["kyu-extract/pure"]
+go = ["kyu-extract/go"]
+vet = ["go", "kyu-extract/vet"]
+bok = ["kyu-emit/bok"]
+garde = ["kyu-emit/garde"]
+newtype-validation = ["kyu-emit/newtype-validation"]
+schemars = ["kyu-emit/schemars"]
+diagnostics = ["ctl-core/diagnostics"]
+cue-config = ["kyu-config/cue"]
+yaml-config = ["kyu-config/yaml"]
+json-config = ["kyu-config/json"]
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+ctl-core = { workspace = true, features = [
+  "completion",
+  "describe",
+  "input",
+  "input-document",
+  "skill",
+  "usage",
+] }
+kyu-config = { workspace = true, features = ["std", "toml"] }
+kyu-emit = { workspace = true, features = ["serde"] }
+kyu-extract.workspace = true
+kyu-ir = { workspace = true, features = ["std", "serde"] }
+serde.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc.workspace = true
+
+[dev-dependencies]
+ctl-fixture.workspace = true
+insta = { workspace = true, features = ["filters"] }
+rstest.workspace = true
+serde_json.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[lib]
+name = "kyu_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kyu"
+path = "src/main.rs"
+
+[lints]
+workspace = true

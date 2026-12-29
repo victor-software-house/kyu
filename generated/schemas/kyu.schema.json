@@ -1,0 +1,263 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$defs": {
+        "BackendChoice": {
+            "description": "Extraction backend selection.",
+            "enum": [
+                "pure",
+                "go"
+            ]
+        },
+        "BoolModeChoice": {
+            "description": "Boolean setter policy for `bok` builders and `With` methods.",
+            "enum": [
+                "flag",
+                "param"
+            ]
+        },
+        "BytesTypeChoice": {
+            "description": "Owned Rust bytes representation.",
+            "enum": [
+                "Vec<u8>",
+                "Box<[u8]>"
+            ]
+        },
+        "ClosedStructsChoice": {
+            "description": "Serde handling for closed `#Def` structs.",
+            "enum": [
+                "deny",
+                "allow"
+            ]
+        },
+        "IntDefaultChoice": {
+            "description": "Default Rust integer selection strategy.",
+            "enum": [
+                "i64",
+                "i128",
+                "narrowest"
+            ]
+        },
+        "LayoutChoice": {
+            "description": "Generated Rust file layout.",
+            "enum": [
+                "single-file",
+                "module-per-pkg",
+                "module-per-def"
+            ]
+        },
+        "ListTypeChoice": {
+            "description": "Sequence container type.",
+            "enum": [
+                "Vec",
+                "BoxSlice"
+            ]
+        },
+        "NullableOptionalChoice": {
+            "description": "Strategy for fields that are both optional (`?`) and nullable (`null | T`).",
+            "enum": [
+                "option",
+                "double-option"
+            ]
+        },
+        "OpenStructsChoice": {
+            "description": "Handling for open (`...`) structs.",
+            "enum": [
+                "flatten",
+                "ignore",
+                "error"
+            ]
+        },
+        "PresetChoice": {
+            "description": "Emitter derive and ergonomics preset.",
+            "enum": [
+                "serde",
+                "bok"
+            ]
+        },
+        "RecursiveChoice": {
+            "description": "Strategy for breaking recursive schema cycles.",
+            "enum": [
+                "box",
+                "arc",
+                "error"
+            ]
+        },
+        "StringTypeChoice": {
+            "description": "Owned Rust string representation.",
+            "enum": [
+                "String",
+                "Box<str>",
+                "Arc<str>"
+            ]
+        },
+        "TargetConfig": {
+            "type": "object",
+            "description": "One schema-to-output target entry.",
+            "additionalProperties": false,
+            "properties": {
+                "out_dir": {
+                    "type": "string",
+                    "description": "Output directory for generated Rust modules.",
+                    "not": {
+                        "const": ""
+                    }
+                },
+                "package": {
+                    "type": "string",
+                    "description": "Optional package filter within the CUE source.",
+                    "not": {
+                        "const": ""
+                    }
+                },
+                "schema": {
+                    "type": "string",
+                    "description": "Repo-relative or config-relative CUE file or package path.",
+                    "not": {
+                        "const": ""
+                    }
+                }
+            },
+            "required": [
+                "out_dir",
+                "schema"
+            ]
+        },
+        "UnsupportedRuleChoice": {
+            "description": "Behavior when a CUE constraint cannot map directly to Rust.",
+            "enum": [
+                "warn",
+                "error",
+                "comment"
+            ]
+        },
+        "ValidationChoice": {
+            "description": "Runtime validation enforcement mode.",
+            "enum": [
+                "none",
+                "garde",
+                "newtype"
+            ]
+        },
+        "VisibilityChoice": {
+            "description": "Rust item visibility for generated types and fields.",
+            "enum": [
+                "pub",
+                "pub(crate)",
+                "private"
+            ]
+        }
+    },
+    "type": "object",
+    "description": "Standalone `.config/kyu.*`, `.kyu.*`, `kyu.*`, or Cargo metadata configuration.",
+    "additionalProperties": false,
+    "properties": {
+        "backend": {
+            "description": "Extraction backend (`pure` or `go`).",
+            "$ref": "#/$defs/BackendChoice"
+        },
+        "bool_mode": {
+            "description": "Boolean setter mode for `bok`.",
+            "$ref": "#/$defs/BoolModeChoice"
+        },
+        "bytes_type": {
+            "description": "Owned bytes type.",
+            "$ref": "#/$defs/BytesTypeChoice"
+        },
+        "closed_structs": {
+            "description": "Closed struct handling (`deny` emits `deny_unknown_fields`).",
+            "$ref": "#/$defs/ClosedStructsChoice"
+        },
+        "config": {
+            "type": "string",
+            "description": "Relative path to a standalone base config file (Cargo metadata only).",
+            "not": {
+                "const": ""
+            }
+        },
+        "emit_defaults": {
+            "type": "boolean",
+            "description": "Emit defaults from `*default | ...` disjunctions."
+        },
+        "emit_docs": {
+            "type": "boolean",
+            "description": "Forward CUE doc comments to Rust `///` comments."
+        },
+        "extra_derives": {
+            "type": "array",
+            "description": "Extra derive trait paths appended to generated types.",
+            "items": {
+                "type": "string",
+                "not": {
+                    "const": ""
+                }
+            }
+        },
+        "header": {
+            "type": "array",
+            "description": "Custom generated file header comment lines.",
+            "items": {
+                "type": "string"
+            }
+        },
+        "int_default": {
+            "description": "Integer width selection strategy.",
+            "$ref": "#/$defs/IntDefaultChoice"
+        },
+        "layout": {
+            "description": "Output module layout.",
+            "$ref": "#/$defs/LayoutChoice"
+        },
+        "list_type": {
+            "description": "Sequence container type.",
+            "$ref": "#/$defs/ListTypeChoice"
+        },
+        "non_exhaustive": {
+            "type": "boolean",
+            "description": "Emit `#[non_exhaustive]` on generated structs and enums."
+        },
+        "nullable_optional": {
+            "description": "Distinction for optional nullable fields.",
+            "$ref": "#/$defs/NullableOptionalChoice"
+        },
+        "open_structs": {
+            "description": "Open struct (`...`) handling.",
+            "$ref": "#/$defs/OpenStructsChoice"
+        },
+        "preset": {
+            "description": "Base derive preset (`serde` or `bok`).",
+            "$ref": "#/$defs/PresetChoice"
+        },
+        "recursive": {
+            "description": "Recursive cycle strategy.",
+            "$ref": "#/$defs/RecursiveChoice"
+        },
+        "schemars": {
+            "type": "boolean",
+            "description": "Emit `#[derive(schemars::JsonSchema)]` on generated types."
+        },
+        "string_type": {
+            "description": "Owned string type.",
+            "$ref": "#/$defs/StringTypeChoice"
+        },
+        "targets": {
+            "type": "array",
+            "description": "Targets processed by `kyu generate` and `kyu check`.",
+            "items": {
+                "$ref": "#/$defs/TargetConfig"
+            },
+            "minItems": 1
+        },
+        "unsupported_rule": {
+            "description": "Behavior for unsupported constraints.",
+            "$ref": "#/$defs/UnsupportedRuleChoice"
+        },
+        "validation": {
+            "description": "Validation derive or newtype strategy.",
+            "$ref": "#/$defs/ValidationChoice"
+        },
+        "vis": {
+            "description": "Visibility applied to emitted items.",
+            "$ref": "#/$defs/VisibilityChoice"
+        }
+    }
+}
