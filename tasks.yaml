@@ -10,9 +10,9 @@ queue:
     scope: openspec, tasks.yaml, docs
     outcome: >-
       Locked OpenSpec architecture plan, kyu crate family, zero-FFI kyu-pure
-      frontend, opt-in source-built kyu-go v0.18.1 frontend, first-class
-      kyu::codegen and kyu-macros workflows, caller-scoped config, bok 0.0.5
-      presets, and research.md are approved before implementation.
+      frontend, opt-in source-built kyu-go frontend, first-class kyu::codegen
+      and kyu-macros workflows, caller-scoped config, bok presets, and
+      research.md are approved before implementation.
     blocked_by: []
     acceptance:
       - mise run specs, specs:budget, lint:md, lint:typos, lint:prose, and qctl check pass
@@ -21,13 +21,13 @@ queue:
 
   - id: KYU-002
     title: Scaffold kyu workspace crates, codegen, schemas, and verctl config
-    scope: Cargo.toml, crates, codegen, schemas, generated/schemas, .config/ver.yaml, .config/packslip.toml
+    scope: Cargo.toml, crates, codegen, schemas, generated/schemas, .config/ver.toml, .config/packslip.toml
     outcome: >-
       Bare kyu facade, domain crates under crates/kyu-*/, excluded codegen/,
       CUE config/IR schemas, copier-managed deny_bans/feature_sets/generated_paths
       (banning syn 1 and syn 2 by version and confining ctl-core to kyu-cli and
       rscue-parser to kyu-pure through wrappers without wrapping quote or syn 3),
-      .config/ver.yaml, .config/packslip.toml, and OIDC release.yml pass CI
+      .config/ver.toml, .config/packslip.toml, and OIDC release.yml pass CI
       without publishing empty namesquatting stubs.
     blocked_by:
       - KYU-001
@@ -53,15 +53,16 @@ queue:
     plan: openspec/changes/architecture-plan/proposal.md
 
   - id: KYU-004
-    title: Build kyu-pure and opt-in source-built kyu-go v0.18.1 frontends
+    title: Build kyu-pure and opt-in source-built kyu-go frontends
     scope: crates/kyu-pure, crates/kyu-go, crates/kyu-extract, crates/kyu-config
     outcome: >-
       kyu-pure parses and extracts declarative CUE schemas in pure Rust over
       private rscue-parser and rscue-core (~16 crates, zero Go/FFI) with
       File.comments doc extraction and kyu.pure.unsupported_dynamic errors;
-      kyu-go compiles checked-in Go v0.18.1 source into a frozen 3-function
-      c-archive C ABI (zero prebuilt build.rs downloads, macOS frameworks,
-      DOCS_RS stub ABI); kyu-extract unifies both and wires CUE config loading.
+      kyu-go compiles checked-in Go source (latest cuelang.org/go) into a
+      frozen 3-function c-archive C ABI (zero prebuilt build.rs downloads,
+      macOS frameworks, DOCS_RS stub ABI); kyu-extract unifies both and wires
+      CUE config loading.
     blocked_by:
       - KYU-003
     acceptance:
@@ -87,24 +88,24 @@ queue:
     plan: openspec/changes/architecture-plan/proposal.md
 
   - id: KYU-006
-    title: Add bok 0.0.5, garde, newtype, and schemars emitter presets
+    title: Add bok, garde, newtype, and schemars emitter presets
     scope: crates/kyu-emit, crates/kyu-emit/tests
     outcome: >-
-      Composable presets emit bok 0.0.5 EnumStr with single-source serde, Copy
+      Composable presets emit bok EnumStr with single-source serde, Copy
       as_str(self), aliases, Builder, With, Getter, and Partial alongside
       garde, TryFrom newtype, and schemars derives on the 0.0.1-rc.* train.
     blocked_by:
       - KYU-005
     acceptance:
       - trybuild tests verify typestate Builder errors and strict attribute scoping
-      - Generated bok code passes bok 0.0.5 grammar and strict Clippy lints
+      - Generated bok code passes latest bok grammar and strict Clippy lints
     plan: openspec/changes/architecture-plan/proposal.md
 
   - id: KYU-007
     title: Build kyu CLI, pure-Rust kyu-macros, build-rs, and *_tool.cue
     scope: crates/kyu-cli, crates/kyu-macros, crates/kyu
     outcome: >-
-      kyu-cli builds on ctl-core =0.9.0-rc.25 (App, EnvPrefix KYU_*, skill! and
+      kyu-cli builds on the latest ctl-core (App, EnvPrefix KYU_*, skill! and
       describe with zero committed SKILL.md, completion, Usage KDL, --input,
       Diagnostic/Text with ANSI-free JSON envelopes, mimalloc on musl,
       ctl-fixture tests/it/main.rs, and [workspace.metadata.size]) shipping
@@ -124,11 +125,11 @@ queue:
     title: Add cue vet round-trip suite, CLI releases, and graduate 0.0.1
     scope: tests, .github/workflows, docs
     outcome: >-
-      CI verifies valid and invalid payloads against real Go CUE v0.18.1,
-      publishes signed packslip kyu CLI GitHub Release tarballs (linux-x64,
-      linux-arm64, macos-arm64 with share/skills/kyu/SKILL.md and
-      share/usage/kyu.kdl), and graduates 0.0.1 via verctl OIDC trusted
-      publishing across every workspace crate.
+      CI verifies valid and invalid payloads against real Go CUE, publishes
+      signed packslip kyu CLI GitHub Release tarballs (linux-x64, linux-arm64,
+      linux-x64-musl, linux-arm64-musl, darwin-arm64 with
+      share/skills/kyu/SKILL.md and share/usage/kyu.kdl), and graduates 0.0.1
+      via verctl OIDC trusted publishing across every workspace crate.
     blocked_by:
       - KYU-007
     acceptance:
@@ -140,7 +141,7 @@ archive: []
 
 horizon:
   - id: KYU-009
-    title: Own a full pure-Rust CUE v0.18 lattice evaluator and vet engine
+    title: Own a full pure-Rust CUE lattice evaluator and vet engine
     scope: crates/kyu-pure, crates/kyu-extract
     outcome: >-
       kyu-pure evaluates dynamic CUE comprehensions, stdlib functions, and

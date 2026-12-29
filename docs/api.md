@@ -174,8 +174,13 @@ const fn default_service_config_tls() -> bool { true }
 ### First-class `bok` preset (`preset = "bok"`)
 
 With `preset = "bok"`, string disjunctions use single-source `#[derive(bok::EnumStr)]` (no duplicate `#[serde(...)]`).
-Structs emit `bok::Builder`, `bok::With`, `bok::Getter`, and `bok::Partial` using `#[bok(nested)]`, `#[bok(iter)]`, `#[bok(required)]` on required-nullable `Option<T>`, and zero-arg `bool` toggles unless `@rust(bool_mode = "param")` opts into `#[bok(bool_param)]`.
-When a struct has 4 or more bare `#[bok(default)]` fields, `kyu-emit` hoists them to `#[bok(on(_, default))]` to satisfy strict `bok` lints:
+Structs emit `bok::Builder`, `bok::With`, `bok::Getter`, and `bok::Partial` using `#[bok(iter)]`, `#[bok(required)]` on required-nullable `Option<T>`, and zero-arg `bool` toggles unless `@rust(bool_mode = "param")` opts into `#[bok(bool_param)]`.
+
+Composites whose fields all have defaults get `#[bok(nested, partial(nested))]`.
+Composites with required fields derive `bok::Builder` without `Default` and use a direct setter (`#[bok(partial(nested))]` only) so required child fields stay enforced at compile time.
+
+When a struct has 4 or more bare `#[bok(default)]` fields and every builder field is already a bare default, `kyu-emit` hoists them to `#[bok(on(_, default))]`.
+Structs with any required field keep per-field `#[bok(default)]` attributes:
 
 ```rust
 /// Output format for service payloads.
@@ -193,14 +198,14 @@ pub enum Format {
 }
 
 /// Arbitrary user labels (open struct).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, bok::With, bok::Getter, bok::Partial)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, bok::Builder, bok::With, bok::Getter, bok::Partial)]
 #[bok(partial(derive(Clone, Debug, PartialEq, Eq)))]
 pub struct ServiceConfigLabels {
     /// Deployment environment.
     pub env: String,
     /// Additional open-struct keys preserved on round-trip.
     #[serde(flatten)]
-    #[bok(iter)]
+    #[bok(iter, default)]
     pub extra: BTreeMap<String, JsonValue>,
 }
 
@@ -241,7 +246,7 @@ pub struct ServiceConfig {
     /// Outbound auth strategy.
     pub auth: Auth,
     /// Arbitrary user labels (open struct).
-    #[bok(nested, partial(nested))]
+    #[bok(partial(nested))]
     pub labels: ServiceConfigLabels,
 }
 ```
@@ -249,13 +254,18 @@ pub struct ServiceConfig {
 How callers construct, update via `.to_builder()`, and patch via `PartialServiceConfig`:
 
 ```rust
+let labels = ServiceConfigLabels::builder()
+    .env("prod")
+    .extra([("tier", serde_json::json!("core"))])
+    .build();
+
 let cfg = ServiceConfig::builder()
     .name("billing-api")
     .without_tls()
     .follow_redirects(true)
     .proxy(None)
     .auth(Auth::Token { token: String::from("secret") })
-    .labels(|l| l.with_env("prod").with_extra([("tier", serde_json::json!("core"))]))
+    .labels(labels)
     .build();
 
 let staged = cfg.to_builder().port(9090).tls().build();
@@ -348,7 +358,7 @@ publish = false
 [workspace]
 
 [dependencies]
-kyu = { version = "0.0.1", features = ["bok", "newtype-validation"] }
+kyu = { version = "<latest>", features = ["bok", "newtype-validation"] }
 # Add "go" only for dynamic `CUE` comprehensions, `OCI` modules, or stdlib calls.
 ```
 
@@ -436,7 +446,7 @@ kyu generate
 # Fail with non-zero exit if generated files are stale
 kyu check
 
-# Validate serialized JSON against source `CUE` schemas (Go v0.18.1 vet)
+# Validate serialized JSON against source `CUE` schemas (Go vet)
 kyu vet --schema schemas/service.cue tests/fixtures/valid.json
 
 # Inspect the extracted schema intermediate representation (`IR`) JSON

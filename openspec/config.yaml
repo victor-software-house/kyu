@@ -4,7 +4,7 @@ schema: spec-driven
 context: |
   kyu is a lossless CUE-to-Rust code generator in a public Rust workspace
   with a pure-Rust declarative frontend (kyu-pure) and an opt-in in-process
-  Go cuelang.org/go/cue v0.18.1 frontend (kyu-go).
+  Go cuelang.org/go/cue frontend (kyu-go).
   Every reference to a file, repository, PR, commit, run, or tool is a
   clickable reference-style link defined at the end of the file.
   Never use bare URLs in prose, lists, or tables.

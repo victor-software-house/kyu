@@ -31,7 +31,7 @@ In-code helpers (`kyu-macros`, `build-rs`) SHALL discover `[workspace.metadata.k
 ### Requirement: Explicit `bok`-matching precedence
 
 Every codegen knob SHALL cascade from built-in defaults through standalone files, `KYU_*` env vars, caller flags or builder overrides, and `@rust(...)`.
-For in-code helpers only, inline `Cargo.toml` metadata SHALL override standalone files (matching `bok 0.0.5`).
+For in-code helpers only, inline `Cargo.toml` metadata SHALL override standalone files (matching `bok`).
 
 #### Scenario: CLI flag beats environment variable
 

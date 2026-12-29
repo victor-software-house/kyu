@@ -23,9 +23,9 @@ Excluded `codegen/` crates stay first-class.
 - Ship two in-process frontends behind `Extractor`:
   - `kyu-pure`: pure-Rust `CUE` frontend on `rscue-parser` and `rscue-core` (~16 small crates, keeps `File.comments`).
     It powers pure-Rust builds and `kyu-macros` (`cue_include!`).
-  - `kyu-go`: opt-in source-built Go [`cuelang.org/go/cue`][cue-go] v0.18.1 `c-archive` behind a frozen 3-function C `ABI` (zero prebuilt downloads, `DOCS_RS` stub symbols, real `cue vet`).
+  - `kyu-go`: opt-in source-built Go [`cuelang.org/go/cue`][cue-go] `c-archive` behind a frozen 3-function C `ABI` (zero prebuilt downloads, `DOCS_RS` stub symbols, real `cue vet`).
 - Define a schema intermediate representation (`IR`, `ir_version: 1`) and a Rust 2024 emitter on `quote`, `syn 3`, and `prettyplease`.
-  Add `serde`, [`bok`][bok-repo] `0.0.5`, `garde`, `TryFrom` newtype, and `schemars` presets.
+  Add `serde`, [`bok`][bok-repo], `garde`, `TryFrom` newtype, and `schemars` presets.
 - Ship `kyu::codegen::Generator` (`root(repo_root())`, no `../..` paths, `Mode::Write | Check`) alongside the `kyu` CLI, `kyu-macros`, opt-in `build-rs`, and `*_tool.cue`.
 - Split config by caller.
   The CLI reads `.config/kyu.*`, `.kyu.*`, and `kyu.*` (`TOML`, `YAML`, `JSON`, `CUE`) only.
@@ -35,8 +35,8 @@ Excluded `codegen/` crates stay first-class.
 
 ## Capabilities
 
-- **`schema-ir-and-frontend`:** Pure-Rust extraction (`kyu-pure`), opt-in Go v0.18.1 extraction (`kyu-go`), schema `IR`, request limits, and `cue vet`.
-- **`rust-emitter-and-presets`:** Rust 2024 code emission via `quote`, `syn 3`, and `prettyplease`, presets (`serde`, `bok 0.0.5`, validation, `schemars`), `kyu::codegen`, and `kyu-macros`.
+- **`schema-ir-and-frontend`:** Pure-Rust extraction (`kyu-pure`), opt-in Go extraction (`kyu-go`), schema `IR`, request limits, and `cue vet`.
+- **`rust-emitter-and-presets`:** Rust 2024 code emission via `quote`, `syn 3`, and `prettyplease`, presets (`serde`, `bok`, validation, `schemars`), `kyu::codegen`, and `kyu-macros`.
 - **`config-and-attributes`:** Caller-scoped config discovery, `Cargo.toml` metadata for macros, `bok`-style order, `@rust(...)` checks, and additive features.
 
 ## Impact
@@ -46,7 +46,7 @@ Excluded `codegen/` crates stay first-class.
 - Versions stay patch-only through [`verctl`][verctl-repo].
   Bootstrap `0.0.0` once per crate locally only after working code lands.
   Next, ship `0.0.1-rc.*` builds in CI through `OIDC` trusted publishing, then cut `0.0.1` (never `0.1.0`).
-- The repo adopts the shared `rust-crate` template `v0.0.265` with `layout: workspace`, `rust_bok: true`, `published: true`, `repository_visibility: public`, and `merge_queue: true`.
+- The repo adopts the latest shared `rust-crate` template with `layout: workspace`, `rust_bok: true`, `published: true`, `repository_visibility: public`, and `merge_queue: true`.
 
 [tasks]: ../../../tasks.yaml
 [decisions]: ../../decisions/2026-12-28-kyu-architecture.md

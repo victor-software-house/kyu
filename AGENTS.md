@@ -2,8 +2,8 @@
 
 `kyu` generates Rust 2024 code from `CUE` schemas.
 It extracts schemas into a versioned intermediate representation (`IR`).
-It ships both a pure-Rust frontend and an opt-in Go [`cuelang.org/go/cue`][cue-go] v0.18.1 frontend.
-The emitter uses `quote`, `syn 3`, and `prettyplease`, plus [`bok`][bok-repo] `0.0.5` presets.
+It ships both a pure-Rust frontend and an opt-in Go [`cuelang.org/go/cue`][cue-go] frontend.
+The emitter uses `quote`, `syn 3`, and `prettyplease`, plus [`bok`][bok-repo] presets.
 
 ## Rules
 
@@ -36,9 +36,13 @@ The emitter uses `quote`, `syn 3`, and `prettyplease`, plus [`bok`][bok-repo] `0
   `Cargo.toml` metadata (`[workspace.metadata.kyu]`, `[package.metadata.kyu]`) applies only to in-code helpers (`kyu-macros`, `build-rs`).
 - Write config and `IR` schemas in `CUE` under `schemas/`.
   Export Draft 2020-12 JSON Schemas to `generated/schemas/`.
-- Build `kyu-cli` on `ctl-core =0.9.0-rc.25` (`App`, `EnvPrefix` `KYU_*`, `skill!`/`topic!`/`doc!` in `crates/kyu-cli/src/skill.rs`, `CommandMeta`, `completion`, Usage `KDL`, `--input`, `mimalloc` on `musl`, `ctl-fixture`, and `packslip` archive packaging; never commit `skills/kyu/SKILL.md`).
-- Keep emitted code clean, documented, and valid for `bok 0.0.5`.
-  Use scoped attributes, `#[bok(on(_, default))]` for 4+ bare defaults, and zero-arg `bool` flags unless `bool_mode = "param"` is set.
+- Never pin dependency or tool versions in guidance docs because they drift.
+  Always prefer the latest available dependency and tool releases when updating manifests (`Cargo.toml`, `go.mod`, `mise.toml`, `cue.mod/module.cue`).
+- Build `kyu-cli` on the latest [`ctl-core`][ctl-core-repo] (`App`, `EnvPrefix` `KYU_*`, `skill!`/`topic!`/`doc!` in `crates/kyu-cli/src/skill.rs`, `CommandMeta`, `completion`, Usage `KDL`, `--input`, `mimalloc` on `musl`, `ctl-fixture`, and `packslip` archive packaging; never commit `skills/kyu/SKILL.md`).
+- Keep emitted code clean, documented, and valid for [`bok`][bok-repo].
+  Use scoped attributes and zero-arg `bool` flags unless `bool_mode = "param"` is set.
+  Hoist to `#[bok(on(_, default))]` only when every builder field is already a bare default.
+  Keep per-field `#[bok(default)]` on structs with any required field, and emit `#[bok(nested)]` only on composites with valid `Default`.
 - Test with `#[rstest]`, `insta`, `trybuild`, and real `cue vet` checks.
 - Follow the [architecture decisions][decisions] and [`tasks.yaml`][tasks].
 
@@ -46,6 +50,7 @@ Run `mise run verify` for all offline checks.
 
 [cue-go]: https://pkg.go.dev/cuelang.org/go/cue
 [bok-repo]: https://github.com/victor-software-house/bok
+[ctl-core-repo]: https://github.com/victor-software-house/ctl-core
 [verctl-repo]: https://github.com/victor-software-house/verctl
 [decisions]: openspec/decisions/2026-12-28-kyu-architecture.md
 [tasks]: tasks.yaml

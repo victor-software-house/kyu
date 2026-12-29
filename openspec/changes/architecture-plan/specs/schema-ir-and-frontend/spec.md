@@ -1,6 +1,6 @@
 ## Purpose
 
-Define the pure-Rust declarative frontend (`kyu-pure`), the opt-in source-built Go `CUE` v0.18.1 frontend (`kyu-go`), the versioned schema intermediate representation (`IR`), and round-trip `cue vet`.
+Define the pure-Rust declarative frontend (`kyu-pure`), the opt-in source-built Go `CUE` frontend (`kyu-go`), the versioned schema intermediate representation (`IR`), and round-trip `cue vet`.
 
 ## ADDED Requirements
 
@@ -21,13 +21,13 @@ It SHALL attach doc comments from `File.comments` and fail with `kyu.pure.unsupp
 
 ### Requirement: Source-built opt-in Go `CUE` frontend
 
-`kyu-go` SHALL wrap stable [`cuelang.org/go/cue`][cue-go] v0.18.1 packages through a frozen 3-function `c-archive` C `ABI` compiled from checked-in Go source in `crates/kyu-go/extractor/`.
+`kyu-go` SHALL wrap stable [`cuelang.org/go/cue`][cue-go] packages through a frozen 3-function `c-archive` C `ABI` compiled from checked-in Go source in `crates/kyu-go/extractor/`.
 It SHALL NOT shell out to an external `cue` CLI or download opaque prebuilt archives in `build.rs`.
 
 #### Scenario: Load package with module imports
 
 - **WHEN** `kyu-go` evaluates a package with `cue.mod/` imports and `#Config`
-- **THEN** it resolves all imports and returns `Schema` with `ir_version: 1` and `cue_version: "v0.18.1"`
+- **THEN** it resolves all imports and returns `Schema` with `ir_version: 1` and the evaluated `cue_version`
 
 #### Scenario: Build docs cleanly on docs.rs
 

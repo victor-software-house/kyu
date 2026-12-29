@@ -1,6 +1,6 @@
 ## Purpose
 
-Define deterministic Rust 2024 code emission, composable presets (`serde`, `bok 0.0.5`, validation, `schemars`), the first-class `kyu::codegen` workflow, and pure-Rust `kyu-macros`.
+Define deterministic Rust 2024 code emission, composable presets (`serde`, `bok`, validation, `schemars`), the first-class `kyu::codegen` workflow, and pure-Rust `kyu-macros`.
 
 ## ADDED Requirements
 
@@ -22,9 +22,9 @@ Generated Rust SHALL satisfy strict workspace lint rules including `missing_docs
 - **WHEN** a `#Config` definition is closed and an open struct uses `...`
 - **THEN** `#Config` emits `deny_unknown_fields`, the open struct flattens extra keys into a map, and both have doc comments and `Debug`
 
-### Requirement: First-class `bok 0.0.5` preset
+### Requirement: First-class `bok` preset
 
-When the `bok` preset is enabled, `kyu-emit` SHALL emit idiomatic [`bok`][bok-repo] `0.0.5` derives using strict scoped attributes.
+When the `bok` preset is enabled, `kyu-emit` SHALL emit idiomatic [`bok`][bok-repo] derives using strict scoped attributes.
 
 #### Scenario: Unit string enum with single-source serde
 

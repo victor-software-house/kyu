@@ -8,7 +8,7 @@ Status: **Accepted (locked for `KYU-001` sign-off)**.
 - **2026-12-28 Two in-process frontends behind `Extractor`:**
   Never shell out to a `cue` CLI or sidecar binary.
   Ship `kyu-pure` (pure Rust over private `rscue-parser` and `rscue-core`, ~16 crates, keeps `File.comments`).
-  Ship opt-in `kyu-go` (`cuelang.org/go` v0.18.1 `c-archive`, 3-function C `ABI`, `#[expect(unsafe_code, reason = "...")]`).
+  Ship opt-in `kyu-go` (`cuelang.org/go` `c-archive`, 3-function C `ABI`, `#[expect(unsafe_code, reason = "...")]`).
 - **2026-12-28 Dynamic `CUE` boundary and horizon evaluator:**
   `kyu-pure` fails with `kyu.pure.unsupported_dynamic` on comprehensions, `OCI` imports, or stdlib calls and points to `kyu-go`.
   Track a full in-house pure-Rust `CUE` evaluator in [`tasks.yaml`][tasks] (`KYU-009` horizon row).
@@ -24,16 +24,20 @@ Status: **Accepted (locked for `KYU-001` sign-off)**.
 - **2026-12-28 Caller-scoped config and `bok`-style order:**
   The CLI reads `.config/kyu.*`, `.kyu.*`, and `kyu.*` (`TOML`, `YAML`, `JSON`, `CUE`) only, never `Cargo.toml`.
   `codegen/` crates use `Generator` or standalone files.
-  `Cargo.toml` metadata (`[workspace.metadata.kyu]`, `[package.metadata.kyu]`) applies only to `kyu-macros` and `build-rs`, overriding standalone files like [`bok`][bok-repo] `0.0.5`.
+  `Cargo.toml` metadata (`[workspace.metadata.kyu]`, `[package.metadata.kyu]`) applies only to `kyu-macros` and `build-rs`, overriding standalone files like [`bok`][bok-repo].
 - **2026-12-28 Virtual workspace, additive features, and `deny.toml`:**
   Place crates in `crates/<pkg>/` with `dep:*` features and keep `kyu-ir` free of default proc-macro deps.
   `deny.toml` bans `syn 1` and `syn 2` by version and confines `ctl-core` to `kyu-cli` through `wrappers` (never wrapping `quote` or `syn 3`).
-- **2026-12-28 Pure-Rust emitter and `bok 0.0.5` preset:**
+- **2026-12-28 Pure-Rust emitter and `bok` preset:**
   Emit Rust 2024 via `quote`, `syn 3`, and `prettyplease` (no `syn 2`, no `rustfmt` subprocesses).
   Support `bok::EnumStr` (single-source `serde`, `Copy` `as_str(self)`, `aliases`), `Builder`, `With`, `Getter`, `Partial`, `garde`, `TryFrom` newtypes, and `schemars`.
-- **2026-12-28 Full `ctl-core =0.9.0-rc.25` CLI bundle and `packslip` packaging:**
-  Build `kyu-cli` on `App::<Cli>::new("kyu")` with `EnvPrefix` (`KYU_*`), `skill!`/`topic!`/`doc!` (`kyu skill`, `kyu describe`, zero committed `SKILL.md`), `kyu completion`, Usage `KDL`, `--input`, and [`Diagnostic`][ctl-core-diag] (`kyu.<domain>.<reason>` in `bok::Defaults` catalogs, `ANSI`-free JSON).
-  Package `share/skills/kyu/SKILL.md` and `share/usage/kyu.kdl` via `.config/packslip.toml`, allocate with `mimalloc` on `musl`, test with `ctl-fixture` (`tests/it/main.rs`), and track `[workspace.metadata.size]`.
+- **2026-12-28 Full `ctl-core` CLI bundle and `packslip` packaging:**
+  Build `kyu-cli` on the latest [`ctl-core`][ctl-core-repo] with `App::<Cli>::new("kyu")` and `EnvPrefix` (`KYU_*`).
+  Bundle `skill!`/`topic!`/`doc!` (`kyu skill`, `kyu describe`, zero committed `SKILL.md`), `kyu completion`, Usage `KDL`, `--input`, and `Diagnostic` (`kyu.<domain>.<reason>`, `ANSI`-free JSON).
+  Package `share/skills/kyu/SKILL.md` and `share/usage/kyu.kdl` through `.config/ver.toml` and `.config/packslip.toml`, allocate with `mimalloc` on `musl`, test with `ctl-fixture`, and track `[workspace.metadata.size]`.
+- **2026-12-28 Latest available dependencies (no fixed pins in guidance):**
+  Never hardcode dependency or tool versions in guidance docs because they drift.
+  Always pick the latest available dependency and tool versions when updating manifests (`Cargo.toml`, `go.mod`, `mise.toml`, `cue.mod/module.cue`).
 - **2026-12-28 Patch-only `0.0.0` -> `0.0.1-rc.*` -> `0.0.1` releases:**
   Wire [`verctl`][verctl-repo] right after `KYU-001`.
   Bootstrap `0.0.0` once per crate locally only after working code lands (`trustpub_only = true`, zero empty stubs).
@@ -44,5 +48,5 @@ Status: **Accepted (locked for `KYU-001` sign-off)**.
 
 [tasks]: ../../tasks.yaml
 [bok-repo]: https://github.com/victor-software-house/bok
-[ctl-core-diag]: https://github.com/victor-software-house/ctl-core/blob/v0.9.0-rc.25/crates/core/src/diagnostic.rs
+[ctl-core-repo]: https://github.com/victor-software-house/ctl-core
 [verctl-repo]: https://github.com/victor-software-house/verctl
