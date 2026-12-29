@@ -23,10 +23,10 @@ fn build_rs_generates_single_file_and_tracks_rerun_paths() {
         .expect("single-file build_rs generation should succeed");
 
     assert_eq!(report.written, vec![out_dir.path().join("service.rs")]);
+    // The manifest root is omitted so Cargo does not scan it.
     assert_eq!(
         report.rerun_files,
         vec![
-            manifest_dir.path().to_path_buf(),
             manifest_dir.path().join(".config"),
             manifest_dir.path().join(".config/kyu.toml"),
             manifest_dir.path().join("schemas/service.cue"),
@@ -102,7 +102,6 @@ fn build_rs_discovers_cue_config_file() {
     assert_eq!(
         report.rerun_files,
         vec![
-            manifest_dir.path().to_path_buf(),
             manifest_dir.path().join(".config"),
             manifest_dir.path().join(".config/kyu.cue"),
             manifest_dir.path().join("schemas/service.cue"),

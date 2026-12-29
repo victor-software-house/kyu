@@ -360,6 +360,44 @@ fn pr9_cli_review_regressions() {
     let clean_check = Cli::try_parse_from(["kyu", "check"]).expect("clean check args");
     let _ = execute_in(clean_check, stale_root.path()).expect("check after prune should pass");
 
+    // Preserve sibling generated files across separate ad-hoc `--schema` /
+    // `--out` runs.
+    let adhoc_root = suite.scenario("cli_adhoc_shared_dir").seed(&basic_tree);
+    let first_cli = Cli::try_parse_from([
+        "kyu",
+        "generate",
+        "--schema",
+        "service.cue",
+        "--out",
+        "shared_gen",
+    ])
+    .expect("first adhoc args");
+    let _ = execute_in(first_cli, adhoc_root.path()).expect("first adhoc generate should succeed");
+    let second_cli = Cli::try_parse_from([
+        "kyu",
+        "generate",
+        "--schema",
+        "regex_rule.cue",
+        "--out",
+        "shared_gen",
+    ])
+    .expect("second adhoc args");
+    let _ =
+        execute_in(second_cli, adhoc_root.path()).expect("second adhoc generate should succeed");
+    assert!(adhoc_root.path().join("shared_gen/service.rs").is_file());
+    assert!(adhoc_root.path().join("shared_gen/rules.rs").is_file());
+    let adhoc_check = Cli::try_parse_from([
+        "kyu",
+        "check",
+        "--schema",
+        "regex_rule.cue",
+        "--out",
+        "shared_gen",
+    ])
+    .expect("adhoc check args");
+    let _ = execute_in(adhoc_check, adhoc_root.path())
+        .expect("adhoc check must not report sibling files as stale");
+
     // Propagate schema eval errors from `kyu vet` as extract errors.
     #[cfg(feature = "vet")]
     {

@@ -2,6 +2,13 @@
 //!
 //! Prefer `kyu::codegen` or `kyu::cue_include!` when you can.
 //! Turn on `build-rs` when you need `OUT_DIR` files (`include!`).
+//!
+//! Rerun tracking watches the schema, discovered config files, `Cargo.toml`
+//! manifests, and existing `.config/` directories. Root directories are not
+//! added directly because Cargo scans `cargo:rerun-if-changed` directories
+//! recursively (which would include `target/` and unrelated sources). When
+//! adding a new root-level config file, pass [`GeneratorBuilder::config_file`]
+//! or rerun the build script.
 
 use std::{
     collections::BTreeSet,
@@ -385,9 +392,6 @@ fn track_config_search_dirs(
         }
     }
     for root in roots {
-        if root.is_dir() {
-            rerun_set.insert(root.clone());
-        }
         let dot_config = root.join(".config");
         if dot_config.is_dir() {
             rerun_set.insert(dot_config);

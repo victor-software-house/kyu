@@ -237,17 +237,18 @@ fn push_tuple_rules(
     config: &Config,
     tuple: &kyu_ir::TupleShape,
     unmapped_rules: &mut Vec<ConstraintRule>,
-    visited: &mut BTreeSet<SchemaId>,
+    visited: &BTreeSet<SchemaId>,
 ) -> Result<(), EmitError> {
     for (idx, elem_id) in tuple.elements.iter().enumerate() {
         let mut elem_rules = Vec::new();
+        let mut elem_visited = visited.clone();
         collect_target_rules(
             schema,
             config,
             elem_id,
             &mut elem_rules,
             unmapped_rules,
-            visited,
+            &mut elem_visited,
         )?;
         if !elem_rules.is_empty() {
             let summary = elem_rules
@@ -262,13 +263,14 @@ fn push_tuple_rules(
     }
     if let Some(tail_id) = &tuple.tail {
         let mut tail_rules = Vec::new();
+        let mut tail_visited = visited.clone();
         collect_target_rules(
             schema,
             config,
             tail_id,
             &mut tail_rules,
             unmapped_rules,
-            visited,
+            &mut tail_visited,
         )?;
         if !tail_rules.is_empty() {
             let summary = tail_rules

@@ -70,22 +70,24 @@ pub(crate) fn collect_unmapped_rules(
         Shape::Tuple(tuple) => {
             for (idx, elem_id) in tuple.elements.iter().enumerate() {
                 let ctx = format!("tuple[{idx}]");
+                let mut elem_visited = visited.clone();
                 collect_inline_child_rules(
                     schema,
                     config,
                     elem_id,
                     &ctx,
-                    &mut visited,
+                    &mut elem_visited,
                     &mut unmapped,
                 );
             }
             if let Some(tail_id) = &tuple.tail {
+                let mut tail_visited = visited.clone();
                 collect_inline_child_rules(
                     schema,
                     config,
                     tail_id,
                     "tuple[..]",
-                    &mut visited,
+                    &mut tail_visited,
                     &mut unmapped,
                 );
             }
@@ -169,11 +171,27 @@ fn collect_inline_child_rules(
         Shape::Tuple(tuple) => {
             for (idx, elem_id) in tuple.elements.iter().enumerate() {
                 let nested = format!("{context}[{idx}]");
-                collect_inline_child_rules(schema, config, elem_id, &nested, visited, out);
+                let mut elem_visited = visited.clone();
+                collect_inline_child_rules(
+                    schema,
+                    config,
+                    elem_id,
+                    &nested,
+                    &mut elem_visited,
+                    out,
+                );
             }
             if let Some(tail_id) = &tuple.tail {
                 let nested = format!("{context}[..]");
-                collect_inline_child_rules(schema, config, tail_id, &nested, visited, out);
+                let mut tail_visited = visited.clone();
+                collect_inline_child_rules(
+                    schema,
+                    config,
+                    tail_id,
+                    &nested,
+                    &mut tail_visited,
+                    out,
+                );
             }
         }
         Shape::Ref { target }

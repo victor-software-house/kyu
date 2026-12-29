@@ -111,6 +111,7 @@ struct ResolvedTarget {
     schema: PathBuf,
     output: TargetOutput,
     package: Option<String>,
+    config_owned: bool,
 }
 
 fn run_emit_op(
@@ -145,6 +146,7 @@ fn resolve_targets(
                 schema: base_dir.join(schema_path),
                 output,
                 package: args.package.clone(),
+                config_owned: false,
             }])
         }
         (Some(_), None) => Err(CliError::MissingOutput),
@@ -187,6 +189,7 @@ fn resolve_configured_target(
         schema: base_dir.join(&target.schema),
         output: TargetOutput::Directory(base_dir.join(&target.out_dir)),
         package: package.map(str::to_owned),
+        config_owned: true,
     })
 }
 
@@ -215,7 +218,9 @@ fn run_targets(
                     path: dest.display().to_string(),
                 });
             }
-            if let TargetOutput::Directory(ref out_dir) = target.output {
+            if target.config_owned
+                && let TargetOutput::Directory(ref out_dir) = target.output
+            {
                 expected_by_dir
                     .entry(out_dir.clone())
                     .or_default()

@@ -639,3 +639,90 @@ fn pr7_delta_review_regressions() {
     .expect("inline constrained list/map/tuple elements should document unmapped rules");
     assert_snapshot!("reg_newtype_inline_container_rules", nt_comment.source);
 }
+
+#[rstest]
+#[cfg(feature = "garde")]
+fn garde_reports_sibling_tuple_elements_and_tuple_tail() {
+    let src = indoc! {r#"
+        package gtup
+        #Port: int & >=1 & <=65535
+        #Cfg: {
+            ports: [#Port, #Port]
+            open_pair: [string & !="", ...#Port]
+        }
+    "#};
+    let schema = extract_pure(src);
+    let emitted = emit_schema(
+        &schema,
+        &Config::default()
+            .with_validation(ValidationMode::Garde)
+            .with_unsupported_rule(UnsupportedRule::Comment),
+    )
+    .expect("garde sibling tuple and tail should emit");
+    assert_snapshot!("reg_garde_sibling_tuple_and_tail", emitted.source);
+}
+
+#[rstest]
+#[cfg(feature = "newtype-validation")]
+fn newtype_reports_inline_nested_float_string_list_map_tuple_and_pattern_rules() {
+    let src = indoc! {r#"
+        package ntdeep
+        #InlineAlias: float & >=0.5 & <=9.5
+        #RootRegex: string & =~"^[a-z]+$" & !~"^bad"
+        #RootList: [...(int & >=1 & <=10)]
+        #RootMap: {[string]: float & >0.0 & <1.0}
+        #RootTuple: [string & !="", ...string & =~"^[a-z]+$" & !~"^tmp"]
+        #Cfg: {
+            nested_lists: [...([...(string & !="" & =~"^[a-z]+$" & !~"^x")])]
+            nested_maps: {[string]: {[string]: null | (float & >=-1.5 & <=2.5)}}
+            nested_tuple: [...[int & >=1 & <=9, ...float & >0.1 & <0.9]]
+            aliased_list: [...#InlineAlias]
+            [string]: int & >=2 & <=8
+        }
+    "#};
+    let mut schema = extract_pure(src);
+    // Attach list and string bounds onto the nested list elements so tests
+    // exercise every inline branch in `unmapped.rs`.
+    let Some(Shape::List(outer_list)) = schema
+        .definitions
+        .get(&SchemaId::new("ntdeep.#Cfg.nested_lists"))
+        .map(|def| &def.shape)
+    else {
+        panic!("expected ntdeep.#Cfg.nested_lists to be Shape::List");
+    };
+    let nested_list_id = outer_list.element.clone();
+    let Some(def) = schema.definitions.get_mut(&nested_list_id) else {
+        panic!("missing inner list definition");
+    };
+    let Shape::List(list) = &mut def.shape else {
+        panic!("expected inner list shape");
+    };
+    list.rules.min_len = Some(1);
+    list.rules.max_len = Some(4);
+    list.rules.unique = true;
+    let nested_str_id = list.element.clone();
+    if let Some(def) = schema.definitions.get_mut(&nested_str_id)
+        && let Shape::Primitive {
+            scalar: _,
+            numeric_bounds: _,
+            string_rules: Some(rules),
+        } = &mut def.shape
+    {
+        rules.min_chars = Some(2);
+        rules.max_chars = Some(16);
+    }
+    // Non-root inline alias so `collect_inline_child_rules` exercises Alias
+    // traversal.
+    schema
+        .roots
+        .retain(|id| id.as_str() != "ntdeep.#InlineAlias");
+
+    let emitted = emit_schema(
+        &schema,
+        &Config::default()
+            .with_validation(ValidationMode::Newtype)
+            .with_unsupported_rule(UnsupportedRule::Comment),
+    )
+    .expect("deep inline newtype unmapped rules should emit");
+    assert_snapshot!("reg_newtype_unmapped_deep", emitted.source);
+}
