@@ -11,8 +11,8 @@ use proc_macro2::{Literal as ProcLiteral, TokenStream};
 use quote::quote;
 
 use crate::{
-    EmitError, fields::resolve_default_target, preset::effective_float_bounds,
-    rust_syntax::choose_int_name,
+    EmitError, emitter::format_constraint_rule, fields::resolve_default_target,
+    preset::effective_float_bounds, rust_syntax::choose_int_name,
 };
 
 /// Returns `true` when `def` derives `garde::Validate`.
@@ -242,14 +242,17 @@ fn push_tuple_rules(
     for (idx, elem_id) in tuple.elements.iter().enumerate() {
         let mut elem_rules = Vec::new();
         let mut elem_visited = visited.clone();
+        let mut nested_unmapped = Vec::new();
         collect_target_rules(
             schema,
             config,
             elem_id,
             &mut elem_rules,
-            unmapped_rules,
+            &mut nested_unmapped,
             &mut elem_visited,
         )?;
+        let prefix = format!("tuple[{idx}]");
+        push_prefixed_unmapped(&prefix, nested_unmapped, unmapped_rules);
         if !elem_rules.is_empty() {
             let summary = elem_rules
                 .iter()
@@ -257,21 +260,23 @@ fn push_tuple_rules(
                 .collect::<Vec<_>>()
                 .join(", ");
             unmapped_rules.push(ConstraintRule::RawExpr {
-                expr: format!("tuple[{idx}]: {summary}"),
+                expr: format!("{prefix}: {summary}"),
             });
         }
     }
     if let Some(tail_id) = &tuple.tail {
         let mut tail_rules = Vec::new();
         let mut tail_visited = visited.clone();
+        let mut nested_unmapped = Vec::new();
         collect_target_rules(
             schema,
             config,
             tail_id,
             &mut tail_rules,
-            unmapped_rules,
+            &mut nested_unmapped,
             &mut tail_visited,
         )?;
+        push_prefixed_unmapped("tuple[..]", nested_unmapped, unmapped_rules);
         if !tail_rules.is_empty() {
             let summary = tail_rules
                 .iter()
@@ -284,6 +289,19 @@ fn push_tuple_rules(
         }
     }
     Ok(())
+}
+
+fn push_prefixed_unmapped(
+    prefix: &str,
+    nested: Vec<ConstraintRule>,
+    out: &mut Vec<ConstraintRule>,
+) {
+    for rule in nested {
+        let rendered = format_constraint_rule(&rule);
+        out.push(ConstraintRule::RawExpr {
+            expr: format!("{prefix}: {rendered}"),
+        });
+    }
 }
 
 fn push_list_inner_rule(

@@ -141,6 +141,20 @@ func mergeStringRules(left, right *ir.StringRules) *ir.StringRules {
 	return merged
 }
 
+func mergeListRules(left, right *ir.ListRules) *ir.ListRules {
+	if left == nil {
+		return right
+	}
+	if right == nil {
+		return left
+	}
+	return &ir.ListRules{
+		MinLen: maxUintPtr(left.MinLen, right.MinLen),
+		MaxLen: minUintPtr(left.MaxLen, right.MaxLen),
+		Unique: left.Unique || right.Unique,
+	}
+}
+
 func maxUintPtr(a, b *uint64) *uint64 {
 	if a == nil {
 		return b

@@ -1,7 +1,17 @@
-//! Integration tests for `kyu::codegen` and `kyu::build_rs`.
+//! Integration tests for `kyu::codegen`, `kyu::build_rs`, and `cue vet`
+//! round-trips.
 
 #[cfg(feature = "build-rs")]
 mod build_rs;
+#[cfg(all(
+    feature = "macros",
+    feature = "vet",
+    feature = "bok",
+    feature = "garde",
+    feature = "newtype-validation",
+    feature = "schemars"
+))]
+mod vet_roundtrip;
 
 use std::fs;
 

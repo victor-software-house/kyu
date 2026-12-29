@@ -3,23 +3,26 @@ schema_version: 6
 style:
   timezone: "-03:00"
 prefix: KYU
-active: KYU-006
+active: KYU-008
 queue:
-  - id: KYU-006
-    title: Add bok, garde, newtype, and schemars emitter presets
-    scope: crates/kyu-emit, crates/kyu-emit/tests
+  - id: KYU-008
+    title: Add cue vet round-trip suite, CLI releases, and graduate 0.0.1
+    scope: tests, .github/workflows, docs
     outcome: >-
-      Composable presets emit bok EnumStr with single-source serde, Copy
-      as_str(self), aliases, Builder, With, Getter, and Partial alongside
-      garde, TryFrom newtype, and schemars derives on the 0.0.1-rc.* train.
+      CI verifies valid and invalid payloads against real Go CUE, publishes
+      signed packslip kyu CLI GitHub Release tarballs (linux-x64, linux-arm64,
+      linux-x64-musl, linux-arm64-musl, darwin-arm64 with
+      share/skills/kyu/SKILL.md and share/usage/kyu.kdl), and graduates 0.0.1
+      via verctl OIDC trusted publishing across every workspace crate.
     blocked_by: []
     acceptance:
-      - trybuild tests verify typestate Builder errors and strict attribute scoping
-      - Generated bok code passes latest bok grammar and strict Clippy lints
+      - Valid and invalid fixture round-trips match between Rust and cue vet
+      - Release workflow publishes checksum-verified CLI tarballs and 0.0.1 crates
     plan: openspec/changes/architecture-plan/proposal.md
     notes:
-      - '2026-12-29 06:34, Includes 4 deferred PR #5 Round-3 follow-ups: explicit Shape::Disjunction rejection in newtype and nullable alias defaults, and per-target provenance markers in kyu::codegen stale-file pruning.'
+      - '2026-12-29 12:16, Includes deferred PR #9 low-severity follow-up: prefix outer tuple[i] / tuple[..] positions on nested garde unmapped rules.'
 
+archive:
   - id: KYU-007
     title: Build kyu CLI, pure-Rust kyu-macros, build-rs, and *_tool.cue
     scope: crates/kyu-cli, crates/kyu-macros, crates/kyu
@@ -33,30 +36,27 @@ queue:
       (zero Go/FFI, CompleteWithBraces, const _: fn() probes); kyu adds opt-in
       build-rs and a *_tool.cue recipe. Newly implemented crates bootstrap once
       at 0.0.0 and release on 0.0.1-rc.*.
-    blocked_by:
-      - KYU-006
-    acceptance:
-      - Terminal, JSON, kyu skill, kyu describe, and check:size checks pass with zero ANSI in JSON
-      - mise run check:features, trybuild macro tests, and check:registry pass
     plan: openspec/changes/architecture-plan/proposal.md
+    completed: 2026-12-29T12:16:40
+    evidence:
+      - 'Merged PR #9 (9dd915c) and shipped in v0.0.1-rc.2 via OIDC (PR #11, 1785598, run 52532277709).'
+    disposition: completed
 
-  - id: KYU-008
-    title: Add cue vet round-trip suite, CLI releases, and graduate 0.0.1
-    scope: tests, .github/workflows, docs
+  - id: KYU-006
+    title: Add bok, garde, newtype, and schemars emitter presets
+    scope: crates/kyu-emit, crates/kyu-emit/tests
     outcome: >-
-      CI verifies valid and invalid payloads against real Go CUE, publishes
-      signed packslip kyu CLI GitHub Release tarballs (linux-x64, linux-arm64,
-      linux-x64-musl, linux-arm64-musl, darwin-arm64 with
-      share/skills/kyu/SKILL.md and share/usage/kyu.kdl), and graduates 0.0.1
-      via verctl OIDC trusted publishing across every workspace crate.
-    blocked_by:
-      - KYU-007
-    acceptance:
-      - Valid and invalid fixture round-trips match between Rust and cue vet
-      - Release workflow publishes checksum-verified CLI tarballs and 0.0.1 crates
+      Composable presets emit bok EnumStr with single-source serde, Copy
+      as_str(self), aliases, Builder, With, Getter, and Partial alongside
+      garde, TryFrom newtype, and schemars derives on the 0.0.1-rc.* train.
     plan: openspec/changes/architecture-plan/proposal.md
+    notes:
+      - '2026-12-29 06:34, Includes 4 deferred PR #5 Round-3 follow-ups: explicit Shape::Disjunction rejection in newtype and nullable alias defaults, and per-target provenance markers in kyu::codegen stale-file pruning.'
+    completed: 2026-12-29T12:16:40
+    evidence:
+      - 'Merged PR #7 (c6656dc) and shipped in v0.0.1-rc.2 via OIDC (PR #11, 1785598, run 52532277709).'
+    disposition: completed
 
-archive:
   - id: KYU-005
     title: Build pure-Rust emitter, kyu::codegen, and bootstrap 0.0.0 crates
     scope: crates/kyu-emit, crates/kyu, crates/kyu-pure, crates.io

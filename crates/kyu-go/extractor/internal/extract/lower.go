@@ -207,26 +207,37 @@ func (l *lowerer) lowerValue(pathID string, v cue.Value, mode collapseMode) (low
 		return l.lowerDisjunction(pathID, v, args, mode)
 	}
 
-	if op != cue.AndOp {
-		if target, ok := l.refTarget(v, pathID); ok {
-			return loweredValue{
-				shape: ir.RefShape{Kind: "ref", Target: target},
-			}, nil
-		}
-	}
-
-	if err := v.Err(); err != nil {
-		return loweredValue{}, cueErr("kyu.go.eval_error", err)
-	}
-
-	// When `*8080 | (int & >=1 & <=65535)` has a subsumed default,
-	// `v.Expr()` keeps the bounds and `v.Default()` keeps the literal.
+	// Pull any concrete default (`*8080 | #Port`) before checking refs.
 	var attachedDefault ir.Literal
 	defVal, hasDefault := v.Default()
 	if hasDefault {
 		if lit, ok := extractConcreteLiteral(defVal); ok {
 			attachedDefault = lit
 		}
+	}
+
+	if op != cue.AndOp {
+		if target, ok := l.refTarget(v, pathID); ok {
+			return loweredValue{
+				shape:          ir.RefShape{Kind: "ref", Target: target},
+				defaultLiteral: attachedDefault,
+			}, nil
+		}
+	}
+
+	// List checks (`[...string] & list.MinItems(1)`) fail `v.Err()` on the
+	// open-list default `[]`, so lower them before `v.Err()`.
+	if op == cue.AndOp && len(args) > 1 {
+		if lowered, handled, err := l.tryLowerListConjunction(pathID, args); handled || err != nil {
+			if err == nil && lowered.defaultLiteral == nil {
+				lowered.defaultLiteral = attachedDefault
+			}
+			return lowered, err
+		}
+	}
+
+	if err := v.Err(); err != nil {
+		return loweredValue{}, cueErr("kyu.go.eval_error", err)
 	}
 
 	if op == cue.AndOp && len(args) > 1 {
@@ -341,6 +352,74 @@ func (l *lowerer) tryLowerConjunction(pathID string, whole cue.Value, args []cue
 		}, true, nil
 	}
 	return loweredValue{}, false, nil
+}
+
+func (l *lowerer) tryLowerListConjunction(pathID string, args []cue.Value) (loweredValue, bool, error) {
+	var (
+		hasList   bool
+		listTerm  cue.Value
+		listRules *ir.ListRules
+	)
+	for _, term := range flattenOp(cue.AndOp, args) {
+		termOp, termArgs := term.Expr()
+		if rule := tryLowerStdlibListTerm(term, termOp, termArgs); rule != nil {
+			listRules = mergeListRules(listRules, rule)
+			continue
+		}
+		if term.IncompleteKind() == cue.ListKind && term.Err() == nil {
+			if hasList {
+				unified := listTerm.Unify(term)
+				if err := unified.Err(); err != nil {
+					return loweredValue{}, true, cueErr("kyu.go.eval_error", err)
+				}
+				listTerm = unified
+			} else {
+				listTerm = term
+				hasList = true
+			}
+			continue
+		}
+		return loweredValue{}, false, nil
+	}
+	if !hasList || listRules == nil {
+		return loweredValue{}, false, nil
+	}
+	lowered, err := l.lowerList(pathID, listTerm)
+	if err != nil {
+		return loweredValue{}, true, err
+	}
+	ls, ok := lowered.shape.(ir.ListShape)
+	if !ok {
+		return loweredValue{}, false, nil
+	}
+	ls.Rules = mergeListRules(ls.Rules, listRules)
+	return loweredValue{shape: ls}, true, nil
+}
+
+func tryLowerStdlibListTerm(term cue.Value, op cue.Op, args []cue.Value) *ir.ListRules {
+	if op == cue.CallOp && len(args) >= 1 {
+		fnPath := strings.TrimSuffix(strings.TrimSpace(fmt.Sprint(args[0])), "()")
+		switch {
+		case strings.HasSuffix(fnPath, "UniqueItems"):
+			return &ir.ListRules{Unique: true}
+		case strings.HasSuffix(fnPath, "MinItems") && len(args) >= 2:
+			if n, err := args[1].Uint64(); err == nil {
+				return &ir.ListRules{MinLen: new(n)}
+			}
+			return nil
+		case strings.HasSuffix(fnPath, "MaxItems") && len(args) >= 2:
+			if n, err := args[1].Uint64(); err == nil {
+				return &ir.ListRules{MaxLen: new(n)}
+			}
+			return nil
+		default:
+			return nil
+		}
+	}
+	if strings.HasSuffix(strings.TrimSpace(fmt.Sprint(term)), "UniqueItems()") {
+		return &ir.ListRules{Unique: true}
+	}
+	return nil
 }
 
 func tryLowerStdlibStringCall(args []cue.Value) *ir.StringRules {

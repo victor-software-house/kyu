@@ -576,4 +576,43 @@ func TestDispatchBoundsAndErrors(t *testing.T) {
 			}
 		})
 	})
+
+	t.Run("preserves ref default and stdlib list validators", func(t *testing.T) {
+		t.Parallel()
+		src := heredoc.Doc(`
+			package rules
+			import "list"
+			#Port: int & >=1 & <=65535
+			#Cfg: {
+				port: *8080 | #Port
+				tags: [...string] & list.MinItems(1) & list.MaxItems(5) & list.UniqueItems()
+			}
+		`)
+		schema, err := extract.Source(t.Context(), "rules.cue", src)
+		if err != nil {
+			t.Fatalf("Source failed: %v", err)
+		}
+		cfg, ok := schema.Definitions["rules.#Cfg"].Shape.(ir.StructShape)
+		if !ok || len(cfg.Fields) != 2 {
+			t.Fatalf("unexpected #Cfg shape: %#v", schema.Definitions["rules.#Cfg"].Shape)
+		}
+		portField := cfg.Fields[0]
+		if portField.SchemaID != "rules.#Port" {
+			t.Fatalf("expected port to ref rules.#Port, got %q", portField.SchemaID)
+		}
+		portLit, ok := portField.DefaultLiteral.(ir.IntLiteral)
+		if !ok || portLit.Number != "8080" {
+			t.Fatalf("expected port default 8080, got %#v", portField.DefaultLiteral)
+		}
+		tagsDef := schema.Definitions[cfg.Fields[1].SchemaID]
+		tagsList, ok := tagsDef.Shape.(ir.ListShape)
+		if !ok || tagsList.Rules == nil {
+			t.Fatalf("expected ListShape with rules for tags, got %#v", tagsDef.Shape)
+		}
+		if tagsList.Rules.MinLen == nil || *tagsList.Rules.MinLen != 1 ||
+			tagsList.Rules.MaxLen == nil || *tagsList.Rules.MaxLen != 5 ||
+			!tagsList.Rules.Unique {
+			t.Fatalf("unexpected tags list rules: %+v", tagsList.Rules)
+		}
+	})
 }
