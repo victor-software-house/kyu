@@ -78,7 +78,7 @@ pub(crate) fn serde_kebab_case(variant: &str) -> String {
         if idx > 0 && ch.is_uppercase() {
             out.push('-');
         }
-        out.push(ch.to_ascii_lowercase());
+        out.push(if ch == '_' { '-' } else { ch.to_ascii_lowercase() });
     }
     out
 }

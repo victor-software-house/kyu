@@ -366,6 +366,13 @@ fn emits_cross_module_imports_and_unique_def_files() {
     r#"#A: { x: *"a" | string @rust(type = "Box<String>") }"#,
     "kyu.emit.invalid_override"
 )]
+#[case::untagged_disjunction_default(
+    indoc! {r#"
+        #Mixed: string | int
+        #A: { x: *"a" | #Mixed }
+    "#},
+    "kyu.emit.unsupported_literal"
+)]
 fn rejects_unrepresentable_literals_and_conflicting_defaults(
     #[case] src: &str,
     #[case] expected_code: &str,
@@ -394,4 +401,47 @@ fn applies_unsupported_rule_policy_to_inlined_shapes_and_disjunctions() {
     )
     .expect("comment mode must succeed");
     assert_snapshot!("inlined_rule_comment", commented.modules[0].source);
+}
+
+#[rstest]
+fn emits_round2_edge_cases_and_private_split_modules() {
+    let src = read_fixture("round2_edge_cases", "round2_edge_cases.cue");
+    let mut schema = extract_pure(&src);
+    if let Some(def) = schema
+        .definitions
+        .get_mut(&SchemaId::new("round2.#Tagged.0"))
+    {
+        def.rules.push(ConstraintRule::MinFields { count: 2 });
+    }
+    let err = emit(
+        &schema,
+        &Config::default().with_unsupported_rule(UnsupportedRule::Error),
+    )
+    .expect_err("tagged branch unmapped rule must fail under error mode");
+    assert_eq!(err.code(), "kyu.emit.unsupported_rule");
+
+    let commented = emit_schema(
+        &schema,
+        &Config::default().with_unsupported_rule(UnsupportedRule::Comment),
+    )
+    .expect("round-2 edge cases should emit cleanly");
+    assert_snapshot!("round2_edge_cases", commented.source);
+
+    let private_src = indoc! {"
+        package splitpriv
+        #Alpha: { beta: #Beta }
+        #Beta: { id: int }
+    "};
+    let priv_schema = extract_pure(private_src);
+    let priv_files = emit_files(
+        &priv_schema,
+        &Config::default()
+            .with_layout(Layout::ModulePerDef)
+            .with_vis(Visibility::Private),
+    )
+    .expect("private multi-file layout should emit");
+    assert_snapshot!(
+        "split_private_beta_rs",
+        priv_files.get("beta.rs").expect("beta.rs")
+    );
 }

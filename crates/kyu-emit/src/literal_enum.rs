@@ -15,7 +15,7 @@ use crate::{
     EmitError,
     emitter::{EnumDefault, EnumDeriveMode, ModuleEmitter},
     naming::{allocate_unique_name, make_type_ident, to_pascal_case},
-    rust_syntax::{deprecated_attr_tokens, doc_attr_tokens, vis_tokens},
+    rust_syntax::{deprecated_attr_tokens, doc_attr_tokens},
 };
 
 /// Resolves every branch of a literal enum to its final `(branch, literal,
@@ -49,7 +49,7 @@ impl ModuleEmitter<'_> {
         rule_notes: &[String],
     ) -> Result<(), EmitError> {
         let ident = make_type_ident(type_name, &def.cue_path, def.span.as_ref())?;
-        let vis = vis_tokens(self.effective_vis(def_attr));
+        let vis = self.item_vis_tokens(def_attr);
         let mut docs_lines = def.docs.clone();
         docs_lines.extend(rule_notes.iter().cloned());
         let docs = doc_attr_tokens(

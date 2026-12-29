@@ -350,14 +350,33 @@ pub(crate) fn list_type_tokens(elem: &TokenStream, repr: ListRepr) -> TokenStrea
     }
 }
 
-/// Emits Rust visibility tokens.
+/// Module scope used when lowering [`Visibility::Private`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ModuleScope {
+    /// Emitting one standalone file.
+    SingleFile,
+    /// Emitting sibling files under a generated `mod.rs` barrel.
+    MultiFile,
+}
+
+/// Emits Rust visibility tokens for an item.
+///
+/// Private items in multi-file layouts become `pub(super)` so `mod.rs` and
+/// sibling modules can import them while keeping them private outside.
+#[must_use]
+pub(crate) fn scoped_vis_tokens(vis: Visibility, scope: ModuleScope) -> TokenStream {
+    match (vis, scope) {
+        (Visibility::Pub, _) => quote! { pub },
+        (Visibility::PubCrate, _) => quote! { pub(crate) },
+        (Visibility::Private, ModuleScope::SingleFile) => quote! {},
+        (Visibility::Private, ModuleScope::MultiFile) => quote! { pub(super) },
+    }
+}
+
+/// Emits Rust visibility tokens for top-level declarations.
 #[must_use]
 pub(crate) fn vis_tokens(vis: Visibility) -> TokenStream {
-    match vis {
-        Visibility::Pub => quote! { pub },
-        Visibility::PubCrate => quote! { pub(crate) },
-        Visibility::Private => quote! {},
-    }
+    scoped_vis_tokens(vis, ModuleScope::SingleFile)
 }
 
 /// Formats doc comment lines into `#[doc = "..."]` attributes.

@@ -290,7 +290,13 @@ impl ModuleEmitter<'_> {
             newtype_inner_shape,
             config: self.config,
         };
-        if let Some(emission) = emit_literal_default(lit, &target, &mut self.imports)? {
+        if let Some(emission) = emit_literal_default(
+            self.schema,
+            lit,
+            &target,
+            &mut self.imports,
+            &mut self.used_default_fns,
+        )? {
             match emission {
                 DefaultEmission::TraitDefault => parts.push(quote! { default }),
                 DefaultEmission::HelperFn { fn_name, fn_tokens } => {
@@ -318,7 +324,7 @@ impl ModuleEmitter<'_> {
     }
 }
 
-fn resolve_default_target<'a>(
+pub(crate) fn resolve_default_target<'a>(
     schema: &'a Schema,
     start: &SchemaId,
 ) -> (Option<&'a Definition>, Option<&'a Shape>) {
@@ -332,8 +338,22 @@ fn resolve_default_target<'a>(
             .is_ok_and(|attr| attr.newtype);
         match &def.shape {
             Shape::Alias { target, newtype } if *newtype || attr_newtype => {
-                let (inner_def, _) = resolve_default_target(schema, target);
-                return (Some(def), inner_def.map(|d| &d.shape));
+                let (inner_def, inner_newtype) = resolve_default_target(schema, target);
+                return (
+                    Some(def),
+                    inner_newtype.or_else(|| inner_def.map(|d| &d.shape)),
+                );
+            }
+            Shape::Ref { target }
+            | Shape::Constrained {
+                inner: target,
+                rules: _,
+            } if attr_newtype => {
+                let (inner_def, inner_newtype) = resolve_default_target(schema, target);
+                return (
+                    Some(def),
+                    inner_newtype.or_else(|| inner_def.map(|d| &d.shape)),
+                );
             }
             Shape::Ref { target }
             | Shape::Alias {
@@ -343,7 +363,7 @@ fn resolve_default_target<'a>(
             | Shape::Constrained {
                 inner: target,
                 rules: _,
-            } if !attr_newtype => {
+            } => {
                 current = target;
             }
             Shape::Primitive {
@@ -361,9 +381,7 @@ fn resolve_default_target<'a>(
                 target: _,
                 newtype: _,
             }
-            | Shape::Ref { target: _ }
-            | Shape::Any
-            | Shape::Constrained { inner: _, rules: _ } => {
+            | Shape::Any => {
                 return (Some(def), attr_newtype.then_some(&def.shape));
             }
         }

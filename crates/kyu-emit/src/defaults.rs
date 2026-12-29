@@ -5,13 +5,17 @@ use std::collections::BTreeSet;
 use kyu_config::{
     AttrScope, BytesRepr, Config, FieldIndirection, StringRepr, parse_rust_attributes,
 };
-use kyu_ir::{Definition, DisjunctionForm, Literal, Scalar, Shape, SourceSpan};
+use kyu_ir::{Definition, DisjunctionForm, Literal, Scalar, Schema, Shape, SourceSpan};
 use proc_macro2::{Ident, Literal as ProcLiteral, Span, TokenStream};
 use quote::quote;
 
 use crate::{
-    EmitError, disjunction::resolve_string_enum_variants, fields::FieldSerdeContext,
-    literal_enum::resolve_literal_enum_variants, naming::default_fn_name, rust_syntax::UsedImport,
+    EmitError,
+    disjunction::resolve_string_enum_variants,
+    fields::{FieldSerdeContext, resolve_default_target},
+    literal_enum::resolve_literal_enum_variants,
+    naming::{allocate_unique_name, default_fn_name},
+    rust_syntax::UsedImport,
 };
 
 /// Lowered default value output.
@@ -65,17 +69,27 @@ enum FnConstness {
 
 /// Builds a default helper for a `CUE` literal.
 pub(crate) fn emit_literal_default(
+    schema: &Schema,
     literal: &Literal,
     target: &DefaultTarget<'_>,
     imports: &mut BTreeSet<UsedImport>,
+    used_default_fns: &mut BTreeSet<String>,
 ) -> Result<Option<DefaultEmission>, EmitError> {
     if target.newtype_inner_shape.is_none()
         && let Some(def) = target.resolved_def
         && let Shape::Disjunction(disj) = &def.shape
     {
-        emit_enum_default(literal, def, disj, target, imports)
+        emit_enum_default(
+            schema,
+            literal,
+            def,
+            disj,
+            target,
+            imports,
+            used_default_fns,
+        )
     } else {
-        emit_value_default(literal, target, imports)
+        emit_value_default(literal, target, imports, used_default_fns)
     }
 }
 
@@ -83,6 +97,7 @@ fn emit_value_default(
     literal: &Literal,
     target: &DefaultTarget<'_>,
     imports: &mut BTreeSet<UsedImport>,
+    used_default_fns: &mut BTreeSet<String>,
 ) -> Result<Option<DefaultEmission>, EmitError> {
     let is_newtype = target.newtype_inner_shape.is_some();
     let effective_shape = target
@@ -101,7 +116,14 @@ fn emit_value_default(
             |(mut constness, mut expr)| {
                 if is_newtype && !matches!(literal, Literal::Null) {
                     let base_ty = target.field_ctx.base_ty;
-                    expr = quote! { #base_ty(#expr) };
+                    let direct_newtype = target
+                        .resolved_def
+                        .is_some_and(|def| def.id == target.field_ctx.field.schema_id);
+                    expr = if direct_newtype {
+                        quote! { #base_ty(#expr) }
+                    } else {
+                        quote! { #base_ty { 0: #expr } }
+                    };
                 }
 
                 let (wrapped_const, wrapped_expr) =
@@ -117,47 +139,133 @@ fn emit_value_default(
                         }
                     };
 
-                build_helper_fn(target, wrapped_const, &wrapped_expr)
+                build_helper_fn(target, wrapped_const, &wrapped_expr, used_default_fns)
             },
         ),
     )
 }
 
 fn emit_enum_default(
+    schema: &Schema,
     literal: &Literal,
     def: &Definition,
     disj: &kyu_ir::DisjunctionShape,
     target: &DefaultTarget<'_>,
     imports: &mut BTreeSet<UsedImport>,
+    used_default_fns: &mut BTreeSet<String>,
 ) -> Result<Option<DefaultEmission>, EmitError> {
-    if matches!(literal, Literal::Null) && target.nullable() {
+    if matches!(literal, Literal::Null)
+        && (target.nullable() || matches!(disj.form, DisjunctionForm::Nullable))
+    {
         return Ok(Some(DefaultEmission::TraitDefault));
     }
-    let matched = find_matching_enum_variant(literal, def, disj)?;
-    Ok(matched.map(|(is_default_variant, var_ident)| {
-        if is_default_variant
-            && target.config.emit_defaults
-            && !target.nullable()
-            && target.indirection().is_none()
-        {
-            DefaultEmission::TraitDefault
-        } else {
-            let base_ty = target.field_ctx.base_ty;
-            let mut constness = FnConstness::Const;
-            let wrapped = apply_indirection(
-                quote! { #base_ty::#var_ident },
-                target.indirection(),
-                imports,
-                &mut constness,
-            );
-            let body = if target.nullable() {
-                quote! { Some(#wrapped) }
+    match disj.form {
+        DisjunctionForm::Nullable => emit_nullable_alias_default(
+            schema,
+            literal,
+            def,
+            disj,
+            target,
+            imports,
+            used_default_fns,
+        ),
+        DisjunctionForm::StringEnum | DisjunctionForm::LiteralEnum => {
+            let (is_default_variant, var_ident) = find_matching_enum_variant(literal, def, disj)?
+                .ok_or_else(|| {
+                EmitError::unsupported_literal(
+                    def,
+                    "default literal does not match any enum variant",
+                )
+            })?;
+            if is_default_variant
+                && target.config.emit_defaults
+                && !target.nullable()
+                && target.indirection().is_none()
+            {
+                Ok(Some(DefaultEmission::TraitDefault))
             } else {
-                wrapped
-            };
-            build_helper_fn(target, constness, &body)
+                let base_ty = target.field_ctx.base_ty;
+                let mut constness = FnConstness::Const;
+                let wrapped = apply_indirection(
+                    quote! { #base_ty::#var_ident },
+                    target.indirection(),
+                    imports,
+                    &mut constness,
+                );
+                let body = if target.nullable() {
+                    quote! { Some(#wrapped) }
+                } else {
+                    wrapped
+                };
+                Ok(Some(build_helper_fn(
+                    target,
+                    constness,
+                    &body,
+                    used_default_fns,
+                )))
+            }
         }
-    }))
+        DisjunctionForm::TaggedStruct | DisjunctionForm::Untagged | DisjunctionForm::Mixed => {
+            Err(EmitError::unsupported_literal(
+                def,
+                "default literal cannot be emitted for this disjunction form",
+            ))
+        }
+    }
+}
+
+fn emit_nullable_alias_default(
+    schema: &Schema,
+    literal: &Literal,
+    def: &Definition,
+    disj: &kyu_ir::DisjunctionShape,
+    target: &DefaultTarget<'_>,
+    imports: &mut BTreeSet<UsedImport>,
+    used_default_fns: &mut BTreeSet<String>,
+) -> Result<Option<DefaultEmission>, EmitError> {
+    let branch = disj
+        .branches
+        .iter()
+        .find(|branch| !matches!(branch.literal, Some(Literal::Null)))
+        .ok_or_else(|| {
+            EmitError::unsupported_literal(
+                def,
+                "nullable alias has no non-null branch for default literal",
+            )
+        })?;
+    let (inner_def, inner_newtype) = resolve_default_target(schema, &branch.schema_id);
+    let inner_shape = if inner_newtype.is_some() {
+        return Err(EmitError::unsupported_literal(
+            def,
+            r#"default literal on a nullable alias wrapping a newtype requires `@rust(default = "fn")`"#,
+        ));
+    } else {
+        inner_def.map(|d| &d.shape)
+    };
+    let (mut constness, expr) = primitive_literal_expr(literal, inner_shape, target, imports)?
+        .ok_or_else(|| {
+            EmitError::unsupported_literal(
+                def,
+                "default literal cannot be emitted for this nullable alias",
+            )
+        })?;
+    let wrapped = apply_indirection(
+        quote! { Some(#expr) },
+        target.indirection(),
+        imports,
+        &mut constness,
+    );
+    let body = if target.nullable() {
+        quote! { Some(#wrapped) }
+    } else {
+        wrapped
+    };
+    Ok(Some(build_helper_fn(
+        target,
+        constness,
+        &body,
+        used_default_fns,
+    )))
 }
 
 fn find_matching_enum_variant(
@@ -215,6 +323,7 @@ fn build_helper_fn(
     target: &DefaultTarget<'_>,
     constness: FnConstness,
     body: &TokenStream,
+    used_default_fns: &mut BTreeSet<String>,
 ) -> DefaultEmission {
     let field_ty = target.field_ctx.field_ty;
     let ret_ty = if target.nullable() {
@@ -222,7 +331,8 @@ fn build_helper_fn(
     } else {
         field_ty.clone()
     };
-    let fn_name = default_fn_name(target.field_ctx.parent_name, target.field_ctx.rust_name);
+    let base_name = default_fn_name(target.field_ctx.parent_name, target.field_ctx.rust_name);
+    let fn_name = allocate_unique_name(&base_name, used_default_fns);
     let fn_ident = Ident::new(&fn_name, Span::call_site());
     let fn_tokens = match constness {
         FnConstness::Const => quote! {

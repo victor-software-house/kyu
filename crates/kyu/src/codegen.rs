@@ -167,7 +167,7 @@ impl Generator {
         diagnostics.extend(emitted.diagnostics);
 
         let plan = vec![(out_dir, emitted.modules)];
-        let files = apply_plan(&plan, &self.config, mode)?;
+        let files = apply_plan(&plan, &self.config, mode, StaleFiles::Keep)?;
         Ok(SyncReport { files, diagnostics })
     }
 }
@@ -356,8 +356,14 @@ pub fn sync_from_root_report(root: impl AsRef<Path>, mode: Mode) -> Result<SyncR
         plan.push((out_dir, modules));
     }
 
-    let files = apply_plan(&plan, &discovered.config, mode)?;
+    let files = apply_plan(&plan, &discovered.config, mode, StaleFiles::Prune)?;
     Ok(SyncReport { files, diagnostics })
+}
+
+#[derive(Clone, Copy)]
+enum StaleFiles {
+    Keep,
+    Prune,
 }
 
 fn plan_configured_target(
@@ -380,6 +386,7 @@ fn apply_plan(
     plan: &[(PathBuf, Vec<EmittedModule>)],
     config: &Config,
     mode: Mode,
+    stale_files: StaleFiles,
 ) -> Result<Vec<PathBuf>, Error> {
     let mut seen_outputs = BTreeSet::new();
     let mut expected_by_dir: BTreeMap<PathBuf, BTreeSet<PathBuf>> = BTreeMap::new();
@@ -406,9 +413,11 @@ fn apply_plan(
         apply_modules(out_dir, modules, mode, &mut drifted)?;
     }
 
-    if let Some(marker) = generated_header_marker(config) {
+    if matches!(stale_files, StaleFiles::Prune)
+        && let Some(marker) = generated_header_marker(config)
+    {
         for (out_dir, expected) in &expected_by_dir {
-            reconcile_stale_files(out_dir, expected, marker, mode, &mut drifted)?;
+            reconcile_stale_files(out_dir, expected, &marker, mode, &mut drifted)?;
         }
     }
 
@@ -511,15 +520,21 @@ fn reconcile_stale_files(
     Ok(())
 }
 
-fn generated_header_marker(config: &Config) -> Option<&str> {
+fn generated_header_marker(config: &Config) -> Option<String> {
     if config.header.is_empty() {
-        return Some(DEFAULT_GENERATED_PREFIX);
+        Some(String::from(DEFAULT_GENERATED_PREFIX))
+    } else if config.header.iter().any(|line| line.contains("@generated")) {
+        let mut prefix = String::new();
+        for line in &config.header {
+            prefix.push_str(line);
+            if !line.ends_with('\n') {
+                prefix.push('\n');
+            }
+        }
+        Some(prefix)
+    } else {
+        None
     }
-    config
-        .header
-        .iter()
-        .map(String::as_str)
-        .find(|line| !line.trim().is_empty())
 }
 
 fn report_diagnostics_stderr(diagnostics: &[DiagnosticEntry]) {

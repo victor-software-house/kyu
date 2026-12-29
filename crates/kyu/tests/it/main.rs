@@ -191,3 +191,52 @@ fn generator_rejects_empty_or_rooted_paths(#[case] bad_out: &str) {
         .expect_err("empty or rooted path must be rejected");
     assert_eq!(err.code(), "kyu.codegen.invalid_path");
 }
+
+#[rstest]
+fn custom_header_without_generated_marker_never_prunes_handwritten_files() {
+    let tree = fixtures!("codegen_custom_header");
+    let suite = suite!();
+    let root = suite.scenario("codegen_custom_header").seed(&tree);
+
+    sync_from_root(root.path(), Mode::Write).expect("write with custom header should succeed");
+    assert!(root.path().join("out/generated/service.rs").exists());
+    assert!(root.path().join("out/generated/hand_written.rs").exists());
+    sync_from_root(root.path(), Mode::Check)
+        .expect("check must not flag handwritten file sharing a custom header");
+}
+
+#[rstest]
+fn separate_generators_sharing_out_dir_preserve_each_other() {
+    let tree = fixtures!("codegen_shared_dir");
+    let suite = suite!();
+    let root = suite.scenario("codegen_shared_dir").seed(&tree);
+
+    Generator::builder()
+        .root(root.path())
+        .schema("schemas/alpha.cue")
+        .out_dir("out/generated")
+        .sync(Mode::Write)
+        .expect("alpha write should succeed");
+    Generator::builder()
+        .root(root.path())
+        .schema("schemas/beta.cue")
+        .out_dir("out/generated")
+        .sync(Mode::Write)
+        .expect("beta write should succeed");
+
+    assert!(root.path().join("out/generated/alpha.rs").exists());
+    assert!(root.path().join("out/generated/beta.rs").exists());
+
+    Generator::builder()
+        .root(root.path())
+        .schema("schemas/alpha.cue")
+        .out_dir("out/generated")
+        .sync(Mode::Check)
+        .expect("alpha check must not treat beta.rs as stale");
+    Generator::builder()
+        .root(root.path())
+        .schema("schemas/beta.cue")
+        .out_dir("out/generated")
+        .sync(Mode::Check)
+        .expect("beta check must not treat alpha.rs as stale");
+}

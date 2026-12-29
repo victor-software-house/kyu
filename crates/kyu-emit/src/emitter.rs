@@ -19,9 +19,9 @@ use crate::{
     layout::{partition_roots, render_mod_index, render_module},
     naming::{allocate_unique_name, make_type_ident, to_pascal_case},
     rust_syntax::{
-        TraitCaps, UsedImport, bytes_type_tokens, choose_int_name, compute_trait_caps,
+        ModuleScope, TraitCaps, UsedImport, bytes_type_tokens, choose_int_name, compute_trait_caps,
         deprecated_attr_tokens, doc_attr_tokens, list_type_tokens, parse_derive_path, scalar_ident,
-        string_type_tokens, vis_tokens,
+        scoped_vis_tokens, string_type_tokens,
     },
 };
 
@@ -66,12 +66,16 @@ pub(crate) fn emit_all(schema: &Schema, config: &Config) -> Result<EmitOutput, E
         }
     }
 
+    let module_scope =
+        if groups.len() > 1 { ModuleScope::MultiFile } else { ModuleScope::SingleFile };
     let mut modules = Vec::with_capacity(groups.len() + 1);
     for (file_name, roots) in groups {
         let current_stem = file_name
             .strip_suffix(".rs")
             .unwrap_or(&file_name)
             .to_owned();
+        let mut used_default_fns = BTreeSet::new();
+        used_default_fns.insert(String::from("deserialize_double_option"));
         let mut emitter = ModuleEmitter {
             schema,
             config,
@@ -80,8 +84,10 @@ pub(crate) fn emit_all(schema: &Schema, config: &Config) -> Result<EmitOutput, E
             trait_caps: &trait_caps,
             root_owners: &root_owners,
             current_module_stem: current_stem,
+            module_scope,
             type_names: type_names.clone(),
             used_type_names: initial_used.clone(),
+            used_default_fns,
             emitted_ids: BTreeSet::new(),
             imports: BTreeSet::new(),
             cross_imports: BTreeMap::new(),
@@ -170,8 +176,10 @@ pub(crate) struct ModuleEmitter<'a> {
     pub(crate) trait_caps: &'a BTreeMap<SchemaId, TraitCaps>,
     pub(crate) root_owners: &'a BTreeMap<SchemaId, String>,
     pub(crate) current_module_stem: String,
+    pub(crate) module_scope: ModuleScope,
     pub(crate) type_names: BTreeMap<SchemaId, String>,
     pub(crate) used_type_names: BTreeSet<String>,
+    pub(crate) used_default_fns: BTreeSet<String>,
     pub(crate) emitted_ids: BTreeSet<SchemaId>,
     pub(crate) imports: BTreeSet<UsedImport>,
     pub(crate) cross_imports: BTreeMap<String, BTreeSet<String>>,
@@ -187,6 +195,10 @@ impl ModuleEmitter<'_> {
             .vis
             .or(self.pkg_attr.vis)
             .unwrap_or(self.config.vis)
+    }
+
+    pub(crate) fn item_vis_tokens(&self, def_attr: &RustAttr) -> TokenStream {
+        scoped_vis_tokens(self.effective_vis(def_attr), self.module_scope)
     }
 
     pub(crate) fn non_exhaustive_attr(&self, def_attr: &RustAttr) -> TokenStream {
@@ -301,7 +313,7 @@ impl ModuleEmitter<'_> {
         }
 
         let ident = make_type_ident(type_name, &def.cue_path, def.span.as_ref())?;
-        let vis = vis_tokens(self.effective_vis(def_attr));
+        let vis = self.item_vis_tokens(def_attr);
         let mut docs_lines = def.docs.clone();
         docs_lines.extend(rule_notes.iter().cloned());
         let docs = doc_attr_tokens(
@@ -361,7 +373,7 @@ impl ModuleEmitter<'_> {
         rule_notes: &[String],
     ) -> Result<(), EmitError> {
         let ident = make_type_ident(type_name, &def.cue_path, def.span.as_ref())?;
-        let vis = vis_tokens(self.effective_vis(def_attr));
+        let vis = self.item_vis_tokens(def_attr);
         let mut docs_lines = def.docs.clone();
         docs_lines.extend(rule_notes.iter().cloned());
         let docs = doc_attr_tokens(
@@ -681,7 +693,7 @@ impl ModuleEmitter<'_> {
         Ok(())
     }
 
-    fn handle_unmapped_rules(
+    pub(crate) fn handle_unmapped_rules(
         &mut self,
         def: &Definition,
         rules: &[ConstraintRule],

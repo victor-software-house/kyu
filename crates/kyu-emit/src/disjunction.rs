@@ -19,7 +19,7 @@ use crate::{
     naming::{
         allocate_unique_name, make_type_ident, raw_ident_name, serde_kebab_case, to_pascal_case,
     },
-    rust_syntax::{UsedImport, deprecated_attr_tokens, doc_attr_tokens, vis_tokens},
+    rust_syntax::{UsedImport, deprecated_attr_tokens, doc_attr_tokens},
 };
 
 /// Shared string enum variant info.
@@ -143,7 +143,7 @@ impl ModuleEmitter<'_> {
             quote! { JsonValue }
         };
         let ident = make_type_ident(type_name, &def.cue_path, def.span.as_ref())?;
-        let vis = vis_tokens(self.effective_vis(def_attr));
+        let vis = self.item_vis_tokens(def_attr);
         let docs = doc_attr_tokens(
             &docs_lines,
             &format!("Nullable `{}` value.", def.cue_path),
@@ -167,7 +167,7 @@ impl ModuleEmitter<'_> {
         rule_notes: &[String],
     ) -> Result<(), EmitError> {
         let ident = make_type_ident(type_name, &def.cue_path, def.span.as_ref())?;
-        let vis = vis_tokens(self.effective_vis(def_attr));
+        let vis = self.item_vis_tokens(def_attr);
         let mut docs_lines = def.docs.clone();
         docs_lines.extend(rule_notes.iter().cloned());
         let docs = doc_attr_tokens(
@@ -253,7 +253,7 @@ impl ModuleEmitter<'_> {
         rule_notes: &[String],
     ) -> Result<(), EmitError> {
         let ident = make_type_ident(type_name, &def.cue_path, def.span.as_ref())?;
-        let vis = vis_tokens(self.effective_vis(def_attr));
+        let vis = self.item_vis_tokens(def_attr);
         let mut docs_lines = def.docs.clone();
         docs_lines.extend(rule_notes.iter().cloned());
         let docs = doc_attr_tokens(
@@ -341,12 +341,14 @@ impl ModuleEmitter<'_> {
             &format!("{type_name}{}", spec.unique_name),
             strip_tag,
         )?;
+        let mut docs_lines = if spec.branch.docs.is_empty() {
+            spec.branch_def.docs.clone()
+        } else {
+            spec.branch.docs.clone()
+        };
+        docs_lines.extend(self.handle_unmapped_rules(spec.branch_def, &spec.branch_def.rules)?);
         let var_docs = doc_attr_tokens(
-            if spec.branch.docs.is_empty() {
-                &spec.branch_def.docs
-            } else {
-                &spec.branch.docs
-            },
+            &docs_lines,
             &format!(r#"`"{}"` variant."#, spec.tag_lit),
             self.config,
         );
@@ -380,7 +382,7 @@ impl ModuleEmitter<'_> {
         rule_notes: &[String],
     ) -> Result<(), EmitError> {
         let ident = make_type_ident(type_name, &def.cue_path, def.span.as_ref())?;
-        let vis = vis_tokens(self.effective_vis(def_attr));
+        let vis = self.item_vis_tokens(def_attr);
         let mut docs_lines = def.docs.clone();
         docs_lines.extend(rule_notes.iter().cloned());
         let docs = doc_attr_tokens(
