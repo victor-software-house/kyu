@@ -1,0 +1,12 @@
+---
+source: crates/kyu-emit/src/tests.rs
+expression: "files[\"mod.rs\"]"
+---
+// Custom header.
+
+/// Generated `alpha` schema module.
+pub(crate) mod alpha;
+pub(crate) use self::alpha::*;
+/// Generated `beta` schema module.
+pub(crate) mod beta;
+pub(crate) use self::beta::*;

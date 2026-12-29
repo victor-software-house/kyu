@@ -9,6 +9,7 @@ readme.workspace = true
 description = "Lossless CUE-to-Rust code generator with Schema IR, pure-Rust and Go frontends, and bok presets"
 keywords = ["cue", "cuelang", "codegen", "schema", "rust"]
 categories = ["development-tools", "config"]
+autotests = false
 
 [package.metadata.docs.rs]
 all-features = true
@@ -40,7 +41,14 @@ kyu-macros = { workspace = true, optional = true, features = ["pure"] }
 thiserror.workspace = true
 
 [dev-dependencies]
+ctl-fixture.workspace = true
+insta.workspace = true
 rstest.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["codegen"]
 
 [lints]
 workspace = true

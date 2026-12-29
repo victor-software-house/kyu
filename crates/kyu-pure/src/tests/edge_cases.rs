@@ -514,3 +514,47 @@ fn rehomes_non_struct_conjunction_multi_patterns_enum_default_and_caches_forward
         })
     );
 }
+
+#[rstest]
+fn handles_rehomed_stems_any_ref_null_merge_mutual_fit_and_primitive_disj_defaults() {
+    let src = indoc! {r#"
+        #RehomeDisj: _ & ({ a: int } | { b: int })
+        #AnyDef: _
+        #NullMerge: { v: #AnyDef } & { v: *null | #AnyDef }
+        #MutualB: { a: #MutualA & { y: int } }
+        #MutualA: { x: *1 | #MutualB, y: int }
+        #PortOrAuto: "auto" | int
+        #PortHolder: { port: *8080 | #PortOrAuto }
+    "#};
+    let schema = PureExtractor::new()
+        .extract_source("followup_conj.cue", src)
+        .expect("all 4 follow-up conjunction cases should lower cleanly");
+
+    let arm0 = schema
+        .definition(&SchemaId::new("#RehomeDisj.0"))
+        .expect("#RehomeDisj.0");
+    assert!(!arm0.rust_stem.contains('$'));
+
+    let Shape::Struct(ref nm) = schema
+        .definition(&SchemaId::new("#NullMerge"))
+        .expect("#NullMerge")
+        .shape
+    else {
+        panic!("expected #NullMerge struct");
+    };
+    assert!(nm.fields[0].nullable);
+    assert_eq!(nm.fields[0].default_literal, Some(Literal::Null));
+
+    let Shape::Struct(ref ph) = schema
+        .definition(&SchemaId::new("#PortHolder"))
+        .expect("#PortHolder")
+        .shape
+    else {
+        panic!("expected #PortHolder struct");
+    };
+    assert_eq!(ph.fields[0].schema_id, SchemaId::new("#PortOrAuto"));
+    assert_eq!(
+        ph.fields[0].default_literal,
+        Some(Literal::Int { number: 8080 })
+    );
+}

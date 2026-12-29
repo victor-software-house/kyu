@@ -3,28 +3,11 @@ schema_version: 6
 style:
   timezone: "-03:00"
 prefix: KYU
-active: KYU-004
+active: KYU-005
 queue:
-  - id: KYU-004
-    title: Build kyu-pure and opt-in source-built kyu-go frontends
-    scope: crates/kyu-pure, crates/kyu-go, crates/kyu-extract, crates/kyu-config
-    outcome: >-
-      kyu-pure parses and extracts declarative CUE schemas in pure Rust over
-      private rscue-parser and rscue-core (~16 crates, zero Go/FFI) with
-      File.comments doc extraction and kyu.pure.unsupported_dynamic errors;
-      kyu-go compiles checked-in Go source (latest cuelang.org/go) into a
-      frozen 3-function c-archive C ABI (zero prebuilt build.rs downloads,
-      macOS frameworks, DOCS_RS stub ABI); kyu-extract unifies both and wires
-      CUE config loading.
-    blocked_by: []
-    acceptance:
-      - go test -race, fuzz seeds, and golangci-lint pass in CI
-      - Panic recovery, deadline timeout, max_response_bytes, DOCS_RS stub, CUE config, and pure-vs-go parity tests pass in CI
-    plan: openspec/changes/architecture-plan/proposal.md
-
   - id: KYU-005
     title: Build pure-Rust emitter, kyu::codegen, and bootstrap 0.0.0 crates
-    scope: crates/kyu-emit, crates/kyu, crates.io
+    scope: crates/kyu-emit, crates/kyu, crates/kyu-pure, crates.io
     outcome: >-
       kyu-emit generates deterministic, lint-clean Rust 2024 code via quote,
       syn 3, and prettyplease with plain serde preset; kyu::codegen exposes
@@ -32,12 +15,13 @@ queue:
       local token-authenticated release:bootstrap runs once per implemented
       crate (skipping published crates) at 0.0.0 with trustpub_only enabled,
       then CI OIDC cuts 0.0.1-rc.1.
-    blocked_by:
-      - KYU-004
+    blocked_by: []
     acceptance:
       - Snapshot outputs and kyu::codegen drift checks pass full workspace lints in CI
       - Implemented crates publish at 0.0.0 with trustpub_only enabled and 0.0.1-rc.1 ships via OIDC
     plan: openspec/changes/architecture-plan/proposal.md
+    notes:
+      - '2026-12-29 04:50, Includes 4 deferred PR #4 conjunction.rs follow-ups: stem recompute on rehome, resolved equal-ID nullability/default checks, speculative UnsupportedDynamic cache guard, and recursive disjunction default fitting without dangling synthetic IDs.'
 
   - id: KYU-006
     title: Add bok, garde, newtype, and schemars emitter presets
@@ -90,6 +74,23 @@ queue:
     plan: openspec/changes/architecture-plan/proposal.md
 
 archive:
+  - id: KYU-004
+    title: Build kyu-pure and opt-in source-built kyu-go frontends
+    scope: crates/kyu-pure, crates/kyu-go, crates/kyu-extract, crates/kyu-config
+    outcome: >-
+      kyu-pure parses and extracts declarative CUE schemas in pure Rust over
+      private rscue-parser and rscue-core (~16 crates, zero Go/FFI) with
+      File.comments doc extraction and kyu.pure.unsupported_dynamic errors;
+      kyu-go compiles checked-in Go source (latest cuelang.org/go) into a
+      frozen 3-function c-archive C ABI (zero prebuilt build.rs downloads,
+      macOS frameworks, DOCS_RS stub ABI); kyu-extract unifies both and wires
+      CUE config loading.
+    plan: openspec/changes/architecture-plan/proposal.md
+    completed: 2026-12-29T04:50:05
+    evidence:
+      - 'PR #4 (https://github.com/victor-software-house/kyu/pull/4) merged to main at cd1a2e1 with all checks green; 4 narrow conjunction.rs follow-ups deferred to KYU-005'
+    disposition: completed
+
   - id: KYU-003
     title: Implement Schema IR and caller-scoped TOML/YAML/JSON config
     scope: crates/kyu-ir, crates/kyu-config, codegen, schemas

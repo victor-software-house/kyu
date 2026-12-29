@@ -77,7 +77,7 @@ pub(crate) struct PureLowerer<'a> {
     pub(super) pkg_name: String,
     pub(super) top_defs: BTreeMap<String, FieldId>,
     pub(super) active_inline: BTreeSet<String>,
-    pub(super) fit_cache: BTreeMap<SchemaId, Option<Shape>>,
+    fit_cache: BTreeMap<SchemaId, Option<conjunction::FitShape>>,
     pub(super) started: Instant,
     pub(super) deadline: Duration,
     pub(super) schema: Schema,

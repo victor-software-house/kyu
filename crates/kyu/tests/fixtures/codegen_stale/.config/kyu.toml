@@ -1,0 +1,5 @@
+layout = "single-file"
+
+[[targets]]
+schema = "schemas/service.cue"
+out_dir = "src/generated"

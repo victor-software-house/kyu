@@ -27,12 +27,21 @@
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+#[cfg(feature = "codegen")]
+#[cfg_attr(docsrs, doc(cfg(feature = "codegen")))]
+pub mod codegen;
+
+#[cfg(feature = "codegen")]
+use std::io;
+
 #[cfg(feature = "config")]
 #[cfg_attr(docsrs, doc(cfg(feature = "config")))]
 pub use kyu_config as config;
 #[cfg(feature = "config")]
 #[cfg_attr(docsrs, doc(cfg(feature = "config")))]
-pub use kyu_config::{Backend, BoolMode, Config, Preset, ValidationMode};
+pub use kyu_config::{
+    Backend, BoolMode, Config, Preset, ValidationMode, ValidationMode as Validation,
+};
 #[cfg(feature = "emit")]
 #[cfg_attr(docsrs, doc(cfg(feature = "emit")))]
 pub use kyu_emit as emit;
@@ -65,6 +74,54 @@ pub enum Error {
     #[cfg_attr(docsrs, doc(cfg(feature = "emit")))]
     #[error(transparent)]
     Emit(#[from] kyu_emit::EmitError),
+    /// Generated files differ from schemas under [`codegen::Mode::Check`].
+    #[cfg(feature = "codegen")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "codegen")))]
+    #[error("generated module(s) out of date: {paths}; run codegen to update")]
+    Drift {
+        /// Comma-separated backtick-quoted paths of missing or stale modules.
+        paths: String,
+    },
+    /// Unrecognized argument passed to [`codegen::Mode::from_args`].
+    #[cfg(feature = "codegen")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "codegen")))]
+    #[error("unexpected codegen argument `{arg}`; pass no flags or `--check`")]
+    InvalidArgs {
+        /// Unexpected argument value.
+        arg: String,
+    },
+    /// Rejected absolute or `..` path under `kyu::codegen`.
+    #[cfg(feature = "codegen")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "codegen")))]
+    #[error("codegen path `{path}` must stay relative inside `root` without `..`")]
+    InvalidPath {
+        /// Rejected path string.
+        path: String,
+    },
+    /// Invalid target combination under `kyu::codegen`.
+    #[cfg(feature = "codegen")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "codegen")))]
+    #[error("{detail}")]
+    InvalidTarget {
+        /// Human-readable target validation message.
+        detail: String,
+    },
+    /// No `[[targets]]` configured when running [`codegen::sync_from_root`].
+    #[cfg(feature = "codegen")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "codegen")))]
+    #[error("no `[[targets]]` configured in discovered `kyu` config")]
+    MissingTarget,
+    /// Filesystem read or write error during codegen sync.
+    #[cfg(feature = "codegen")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "codegen")))]
+    #[error("failed I/O at `{path}`")]
+    Io {
+        /// Path that failed.
+        path: String,
+        /// Underlying I/O error.
+        #[source]
+        source: io::Error,
+    },
     /// Requested workflow feature is disabled.
     #[error("required kyu feature `{feature}` is not enabled")]
     FeatureDisabled {
@@ -84,22 +141,20 @@ impl Error {
             Self::Extract(err) => err.code(),
             #[cfg(feature = "emit")]
             Self::Emit(err) => err.code(),
+            #[cfg(feature = "codegen")]
+            Self::Drift { paths: _ } => "kyu.codegen.drift",
+            #[cfg(feature = "codegen")]
+            Self::InvalidArgs { arg: _ } => "kyu.codegen.invalid_args",
+            #[cfg(feature = "codegen")]
+            Self::InvalidPath { path: _ } => "kyu.codegen.invalid_path",
+            #[cfg(feature = "codegen")]
+            Self::InvalidTarget { detail: _ } => "kyu.codegen.invalid_target",
+            #[cfg(feature = "codegen")]
+            Self::MissingTarget => "kyu.codegen.missing_target",
+            #[cfg(feature = "codegen")]
+            Self::Io { path: _, source: _ } => "kyu.codegen.io",
             Self::FeatureDisabled { feature: _ } => "kyu.feature_disabled",
         }
-    }
-}
-
-/// First-class excluded `codegen/` workflow helpers.
-#[cfg(feature = "codegen")]
-#[cfg_attr(docsrs, doc(cfg(feature = "codegen")))]
-pub mod codegen {
-    /// Synchronization mode for excluded `codegen/` binaries.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub enum Mode {
-        /// Write generated Rust modules to disk.
-        Write,
-        /// Fail without modifying disk when generated files differ.
-        Check,
     }
 }
 
