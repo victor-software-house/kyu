@@ -1,5 +1,7 @@
 //! Integration tests for the `kyu` CLI binary.
 
+mod commands;
+
 use std::{fs, path::Path, process::ExitCode};
 
 use clap::Parser as _;
@@ -220,16 +222,19 @@ fn ir_command_returns_schema_ir_document() {
     let schema = root.path().join("service.cue");
     let schema_arg = schema.to_str().expect("utf-8 schema path");
 
-    let parsed = Cli::try_parse_from(["kyu", "ir", schema_arg, "--format", "json"])
-        .expect("ir args should parse");
-    let report = execute(parsed).expect("ir command should succeed");
+    let parsed = Cli::try_parse_from(["kyu", "ir", "dump", schema_arg, "--format", "json"])
+        .expect("ir dump args should parse");
+    let report = execute(parsed).expect("ir dump command should succeed");
     assert!(matches!(report, Report::Ir(_)));
     let json = serde_json::to_string_pretty(&report).expect("ir report should serialize");
     root_mask_settings(root.path()).bind(|| {
         assert_snapshot!("ir_command_service_json", json);
     });
 
-    let pretty_ir = app().run_from(["kyu", "ir", schema_arg, "--format", "markdown"], execute);
+    let pretty_ir = app().run_from(
+        ["kyu", "ir", "dump", schema_arg, "--format", "markdown"],
+        execute,
+    );
     assert_eq!(pretty_ir, ExitCode::SUCCESS);
 }
 
@@ -303,6 +308,7 @@ fn go_backend_config_extracts_real_go_cue_ir() {
         "--config",
         go_cfg.to_str().expect("utf-8 go config path"),
         "ir",
+        "dump",
         schema.to_str().expect("utf-8 schema path"),
         "--format",
         "json",
@@ -330,14 +336,20 @@ fn go_backend_rejects_package_filter_on_single_file_target() {
     root_mask_settings(root.path()).bind(|| {
         assert_snapshot!(
             err.to_string(),
-            @"target `package` filter `wrong` for `<ROOT>/a/service.cue` is not yet supported"
+            @"target `package` filter `wrong` for `<ROOT>/a/service.cue` requires `--backend go` on a directory schema"
         );
     });
 }
 
 #[rstest]
+#[case::skill_full(&["kyu", "skill"])]
 #[case::skill_stub(&["kyu", "skill", "--stub"])]
+#[case::skill_topic_config(&["kyu", "skill", "config"])]
+#[case::skill_topic_presets(&["kyu", "skill", "presets"])]
+#[case::skill_topic_workflows(&["kyu", "skill", "workflows"])]
+#[case::skill_topic_diagnostics(&["kyu", "skill", "diagnostics"])]
 #[case::describe(&["kyu", "describe"])]
+#[case::usage_spec(&["kyu", "--usage-spec"])]
 #[case::completion_zsh(&["kyu", "completion", "zsh"])]
 fn built_in_cli_surfaces_exit_cleanly(#[case] args: &[&str]) {
     let code = app().run_from(args.iter().copied(), execute);
@@ -381,6 +393,7 @@ fn summary_report_serializes_cleanly() {
     let report = SummaryReport {
         command: "generate",
         output: String::from("src/generated.rs"),
+        outputs: Vec::new(),
         ir_version: 1,
         bytes: 42,
         diagnostics: Vec::new(),

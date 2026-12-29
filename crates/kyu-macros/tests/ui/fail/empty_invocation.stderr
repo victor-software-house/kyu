@@ -1,0 +1,7 @@
+error: `cue_include!` expects `file = "schemas/service.cue"`
+ --> tests/ui/fail/empty_invocation.rs:1:1
+  |
+1 | kyu_macros::cue_include! {}
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: this error originates in the macro `kyu_macros::cue_include` (in Nightly builds, run with -Z macro-backtrace for more info)

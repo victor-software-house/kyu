@@ -1,0 +1,9 @@
+---
+source: crates/kyu-cli/tests/it/commands.rs
+expression: json
+---
+{
+  "bin": "kyu",
+  "message": "ambiguous config files at the same scope: `<ROOT>/.config/kyu.toml` and `<ROOT>/kyu.toml`; pass `--config` or set `config`",
+  "kind": "kyu.config.ambiguous_file"
+}

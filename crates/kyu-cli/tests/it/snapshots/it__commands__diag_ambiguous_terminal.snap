@@ -1,0 +1,7 @@
+---
+source: crates/kyu-cli/tests/it/commands.rs
+expression: terminal
+---
+error[kyu.config.ambiguous_file]: ambiguous config files at the same scope: `<ROOT>/.config/kyu.toml` and `<ROOT>/kyu.toml`; pass `--config` or set `config`
+ │
+ ╰ help: fix the config file or run `kyu schema export` for editor autocomplete

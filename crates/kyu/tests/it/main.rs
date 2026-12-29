@@ -1,4 +1,7 @@
-//! Integration tests for `kyu::codegen`.
+//! Integration tests for `kyu::codegen` and `kyu::build_rs`.
+
+#[cfg(feature = "build-rs")]
+mod build_rs;
 
 use std::fs;
 

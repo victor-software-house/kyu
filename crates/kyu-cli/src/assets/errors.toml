@@ -1,0 +1,58 @@
+# Error metadata compiled via `#[derive(bok::Defaults)]`.
+# Each section sets the exit code and help text.
+
+[read_file]
+exit_code = 1
+help = "verify the file path exists and is readable"
+
+[write_file]
+exit_code = 1
+help = "verify output directory permissions and available disk space"
+
+[missing_schema]
+exit_code = 2
+help = "pass `--schema <PATH>` or configure `[[targets]]` in `.config/kyu.toml`"
+
+[missing_output]
+exit_code = 2
+help = "pass `--out <PATH>` alongside `--schema`"
+
+[drift]
+exit_code = 1
+help = "run `kyu generate` to refresh generated Rust modules"
+
+[duplicate_output]
+exit_code = 2
+help = "give each configured target a unique output file or directory"
+
+[unsupported_package]
+exit_code = 2
+help = "select `--backend go` with a directory schema when filtering by package"
+
+[directory_schema]
+exit_code = 2
+help = "pass a single `.cue` file or select `--backend go` for directory schemas"
+
+[init_exists]
+exit_code = 2
+help = "pass `--force` to overwrite existing scaffolded files"
+
+[feature_disabled]
+exit_code = 2
+help = "rebuild `kyu-cli` with the required Cargo feature enabled"
+
+[vet_failed]
+exit_code = 1
+help = "update the payload or CUE schema so `kyu vet` accepts the input"
+
+[config_failed]
+exit_code = 2
+help = "fix the config file or run `kyu schema export` for editor autocomplete"
+
+[extract_failed]
+exit_code = 1
+help = "fix the CUE schema or select `--backend go` for dynamic CUE constructs"
+
+[emit_failed]
+exit_code = 1
+help = "adjust `@rust(...)` attributes or `kyu` config options for this schema"

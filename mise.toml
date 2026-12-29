@@ -104,6 +104,7 @@ depends = [
   "check:docs",
   "deny",
   "deps",
+  "check:size",
   "check:versions",
   "check:repo",
 ]

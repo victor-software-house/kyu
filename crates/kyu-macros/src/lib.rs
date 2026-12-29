@@ -1,7 +1,10 @@
 //! Pure-Rust proc-macros for `kyu`.
 //!
-//! `kyu-macros` expands `CUE` schemas inline through `kyu-pure`.
-//! It needs no Go toolchain and no foreign calls.
+//! `kyu-macros` expands `CUE` schemas inline with `kyu-pure`.
+//! It needs no Go toolchain and no foreign-function bridge.
+//! Config loads from `Cargo.toml`, config files, and `KYU_*` env vars.
+//! Rebuild anchors use `include_bytes!`, and probes keep editor completion
+//! working.
 //!
 //! ## Cargo features
 //!
@@ -13,27 +16,36 @@
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+mod model;
+mod parse;
+mod probes;
+
 use std::{
+    collections::BTreeSet,
     env, fs,
     path::{Component, Path, PathBuf},
 };
 
-use kyu_config::{Config, Preset, ValidationMode};
+use kyu_config::{CallerScope, EnvPolicy, Layout, discover};
 use kyu_emit::emit_schema;
 use kyu_ir::DiagnosticSeverity;
 use kyu_pure::PureExtractor;
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::quote;
-use syn::{
-    Error as SynError, Ident, LitStr, Token,
-    parse::{Parse, ParseStream},
-};
+use syn::Error as SynError;
 
-/// Expands declarative `CUE` schema code inline in pure Rust.
+use crate::{model::IncludeSpec, parse::parse_include, probes::emit_probes};
+
+/// Expands `CUE` schema code inline in pure Rust.
 ///
-/// Pass `file = "<path>"` relative to `CARGO_MANIFEST_DIR`, with optional
-/// `preset = serde | bok` and `validation = none | garde | newtype`.
+/// Pass `file = "<path>"` under `CARGO_MANIFEST_DIR`.
+/// You can also pass `config`, `preset`, `validation`, `bool_mode`, `vis`,
+/// `schemars`, `non_exhaustive`, `emit_docs`, `emit_defaults`, and
+/// `unsupported_rule`.
+///
+/// Options load from `Cargo.toml` metadata, `kyu` config files, and `KYU_*`
+/// env vars before inline flags apply.
 #[proc_macro]
 pub fn cue_include(input: TokenStream) -> TokenStream {
     let expanded = env::var_os("CARGO_MANIFEST_DIR").map_or_else(
@@ -49,136 +61,86 @@ pub fn cue_include(input: TokenStream) -> TokenStream {
     expanded.into()
 }
 
-struct IncludeSpec {
-    file: LitStr,
-    preset: Option<Preset>,
-    validation: Option<ValidationMode>,
-}
-
-impl Parse for IncludeSpec {
-    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-        if input.is_empty() {
-            return Err(SynError::new(
-                input.span(),
-                r#"`cue_include!` expects `file = "schemas/service.cue"`"#,
-            ));
-        }
-
-        let mut file: Option<LitStr> = None;
-        let mut preset: Option<Preset> = None;
-        let mut validation: Option<ValidationMode> = None;
-
-        while !input.is_empty() {
-            let key: Ident = input.parse()?;
-            let _eq: Token![=] = input.parse()?;
-            match key.to_string().as_str() {
-                "file" => {
-                    if file.is_some() {
-                        return Err(SynError::new(key.span(), "duplicate `file` option"));
-                    }
-                    file = Some(input.parse()?);
-                }
-                "preset" => {
-                    if preset.is_some() {
-                        return Err(SynError::new(key.span(), "duplicate `preset` option"));
-                    }
-                    preset = Some(parse_preset_option(input)?);
-                }
-                "validation" => {
-                    if validation.is_some() {
-                        return Err(SynError::new(key.span(), "duplicate `validation` option"));
-                    }
-                    validation = Some(parse_validation_option(input)?);
-                }
-                other => {
-                    return Err(SynError::new(
-                        key.span(),
-                        format!(
-                            "unknown `cue_include!` option `{other}`; expected `file`, `preset`, or `validation`"
-                        ),
-                    ));
-                }
-            }
-            if input.peek(Token![,]) {
-                let _comma: Token![,] = input.parse()?;
-            } else if !input.is_empty() {
-                return Err(input.error("expected `,` between `cue_include!` options"));
-            }
-        }
-
-        file.map(|file| Self {
-            file,
-            preset,
-            validation,
-        })
-        .ok_or_else(|| SynError::new(input.span(), r#"`cue_include!` requires `file = "..."`"#))
-    }
-}
-
-fn parse_word_or_str(input: ParseStream<'_>) -> syn::Result<(String, Span)> {
-    if input.peek(LitStr) {
-        let lit: LitStr = input.parse()?;
-        Ok((lit.value(), lit.span()))
-    } else {
-        let ident: Ident = input.parse()?;
-        Ok((ident.to_string(), ident.span()))
-    }
-}
-
-fn parse_preset_option(input: ParseStream<'_>) -> syn::Result<Preset> {
-    let (raw, span) = parse_word_or_str(input)?;
-    match raw.as_str() {
-        "serde" => Ok(Preset::Serde),
-        "bok" => Ok(Preset::Bok),
-        other => Err(SynError::new(
-            span,
-            format!("unknown `preset` `{other}`; expected `serde` or `bok`"),
-        )),
-    }
-}
-
-fn parse_validation_option(input: ParseStream<'_>) -> syn::Result<ValidationMode> {
-    let (raw, span) = parse_word_or_str(input)?;
-    match raw.as_str() {
-        "none" => Ok(ValidationMode::None),
-        "garde" => Ok(ValidationMode::Garde),
-        "newtype" => Ok(ValidationMode::Newtype),
-        other => Err(SynError::new(
-            span,
-            format!("unknown `validation` `{other}`; expected `none`, `garde`, or `newtype`"),
-        )),
-    }
-}
-
 fn expand_cue_include_in(input: TokenStream2, base_dir: &Path) -> TokenStream2 {
-    expand_cue_include_result(input, base_dir).unwrap_or_else(|err| err.to_compile_error())
+    let parsed = parse_include(input);
+    let probe_tokens = emit_probes(&parsed.spec);
+
+    if !parsed.errors.is_empty() {
+        let errs = parsed.errors.iter().map(SynError::to_compile_error);
+        return quote! {
+            #probe_tokens
+            #(#errs)*
+        };
+    }
+
+    match expand_spec(&parsed.spec, base_dir) {
+        Ok(body) => quote! {
+            #probe_tokens
+            #body
+        },
+        Err(err) => {
+            let compile_err = err.to_compile_error();
+            quote! {
+                #probe_tokens
+                #compile_err
+            }
+        }
+    }
 }
 
-fn expand_cue_include_result(input: TokenStream2, base_dir: &Path) -> syn::Result<TokenStream2> {
-    let spec = syn::parse2::<IncludeSpec>(input)?;
-    let raw_rel = spec.file.value();
-    let span = spec.file.span();
-    let resolved = resolve_relative_schema(base_dir, &raw_rel, span)?;
+fn expand_spec(spec: &IncludeSpec, base_dir: &Path) -> syn::Result<TokenStream2> {
+    let file_lit = spec.file.as_ref().ok_or_else(|| {
+        SynError::new(
+            spec.invocation_span.unwrap_or_else(Span::call_site),
+            r#"`cue_include!` requires `file = "..."`"#,
+        )
+    })?;
+    let raw_rel = file_lit.value();
+    let span = file_lit.span();
+    let resolved = resolve_relative_path(base_dir, &raw_rel, "file", span)?;
+    let explicit_cfg = spec
+        .config
+        .as_ref()
+        .map(|lit| resolve_relative_path(base_dir, &lit.value(), "config", lit.span()))
+        .transpose()?;
+
+    let discovered = discover(
+        CallerScope::InCode,
+        base_dir,
+        explicit_cfg.as_deref(),
+        EnvPolicy::Include,
+    )
+    .map_err(|err| SynError::new(span, format!("`kyu` config error: {err}")))?;
+
+    let mut config = discovered.config;
+    spec.apply_to(&mut config);
+    // Inline macro expansion always renders one single module block.
+    config.layout = Layout::SingleFile;
+
     let source = fs::read_to_string(&resolved)
         .map_err(|err| SynError::new(span, format!("failed to read `{raw_rel}`: {err}")))?;
     let schema = PureExtractor::new()
         .extract_source(&raw_rel, &source)
         .map_err(|err| SynError::new(span, err.to_string()))?;
+
     if let Some(diag) = schema.diagnostics.iter().find(|diag| {
         matches!(diag.severity, DiagnosticSeverity::Error) || diag.code == "kyu.pure.empty_source"
     }) {
+        let loc = diag.span.as_ref().map_or_else(
+            || raw_rel.clone(),
+            |s| format!("{}:{}:{}", s.file, s.range.line, s.range.column),
+        );
+        let guidance = if diag.code == "kyu.pure.unsupported_dynamic" {
+            r#"; use `kyu::codegen` or the `kyu` CLI with `backend = "go"` for dynamic CUE"#
+        } else {
+            ""
+        };
         return Err(SynError::new(
             span,
-            format!("`{raw_rel}`: {}", diag.message),
+            format!("[{}] `{loc}`: {}{guidance}", diag.code, diag.message),
         ));
     }
-    let mut config = Config::default();
-    if let Some(preset) = spec.preset {
-        config.preset = preset;
-    }
-    if let Some(validation) = spec.validation {
-        config.validation = validation;
-    }
+
     let module =
         emit_schema(&schema, &config).map_err(|err| SynError::new(span, err.to_string()))?;
     let body: TokenStream2 = module.source.parse().map_err(|err| {
@@ -187,14 +149,31 @@ fn expand_cue_include_result(input: TokenStream2, base_dir: &Path) -> syn::Resul
             format!("`kyu-macros` failed to tokenize emitted output: {err}"),
         )
     })?;
-    let resolved_lit = resolved.display().to_string();
+
+    let mut tracked_paths = BTreeSet::new();
+    tracked_paths.insert(resolved);
+    for watched in discovered.watched_paths {
+        if watched.is_file() {
+            tracked_paths.insert(watched);
+        }
+    }
+    let anchors = tracked_paths.iter().map(|path| {
+        let lit = path.display().to_string();
+        quote! { const _: &[u8] = include_bytes!(#lit); }
+    });
+
     Ok(quote! {
-        const _: &[u8] = include_bytes!(#resolved_lit);
+        #(#anchors)*
         #body
     })
 }
 
-fn resolve_relative_schema(base_dir: &Path, raw_rel: &str, span: Span) -> syn::Result<PathBuf> {
+fn resolve_relative_path(
+    base_dir: &Path,
+    raw_rel: &str,
+    label: &str,
+    span: Span,
+) -> syn::Result<PathBuf> {
     let rel = Path::new(raw_rel);
     let valid = !raw_rel.is_empty()
         && !rel.is_absolute()
@@ -204,7 +183,7 @@ fn resolve_relative_schema(base_dir: &Path, raw_rel: &str, span: Span) -> syn::R
     valid.then(|| base_dir.join(rel)).ok_or_else(|| {
         SynError::new(
             span,
-            format!("`file` path `{raw_rel}` must be a non-empty path inside the crate root"),
+            format!("`{label}` path `{raw_rel}` must be a non-empty path inside the crate root"),
         )
     })
 }

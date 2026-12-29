@@ -1,0 +1,5 @@
+error: duplicate `file` option
+ --> tests/ui/fail/duplicate_option.rs:3:5
+  |
+3 |     file = "b.cue",
+  |     ^^^^
