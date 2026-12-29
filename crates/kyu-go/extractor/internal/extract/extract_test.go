@@ -239,6 +239,31 @@ func TestExtractSource(t *testing.T) {
 		}
 	})
 
+	t.Run("nullable non-null default triple", func(t *testing.T) {
+		t.Parallel()
+		src := heredoc.Doc(`
+			#Cfg: {
+				proxy: *"http://localhost:8080" | null | string
+			}
+		`)
+		schema, err := extract.Source(t.Context(), "triple.cue", src)
+		if err != nil {
+			t.Fatalf("Source failed: %v", err)
+		}
+		cfg, ok := schema.Definitions["#Cfg"].Shape.(ir.StructShape)
+		if !ok || len(cfg.Fields) != 1 {
+			t.Fatalf("unexpected #Cfg shape: %#v", schema.Definitions["#Cfg"].Shape)
+		}
+		got := cfg.Fields[0]
+		if !got.Nullable {
+			t.Fatalf("proxy field must be nullable, got %+v", got)
+		}
+		strLit, ok := got.DefaultLiteral.(ir.StringLiteral)
+		if !ok || strLit.Text != "http://localhost:8080" {
+			t.Fatalf("proxy default = %#v, want StringLiteral(http://localhost:8080)", got.DefaultLiteral)
+		}
+	})
+
 	disjCases := []struct {
 		name     string
 		src      string

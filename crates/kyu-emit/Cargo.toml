@@ -28,12 +28,15 @@ indoc.workspace = true
 kyu-config = { workspace = true, features = ["std"] }
 kyu-ir = { workspace = true, features = ["std"] }
 prettyplease.workspace = true
+proc-macro2.workspace = true
 quote.workspace = true
 syn = { workspace = true, features = ["full", "parsing", "printing"] }
 thiserror.workspace = true
 
 [dev-dependencies]
+ctl-fixture.workspace = true
 insta.workspace = true
+kyu-pure = { workspace = true, features = ["std"] }
 rstest.workspace = true
 
 [lints]

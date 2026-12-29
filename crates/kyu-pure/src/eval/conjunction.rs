@@ -9,6 +9,7 @@ use rscue_parser::{BinaryOp, ExprId};
 use super::{CollapseMode, LoweredExpr, PureLowerer, StructDefault, compound::pattern_entry_id};
 use crate::{
     PureExtractError,
+    literal::to_rust_stem,
     unify::{
         LiteralFit, Nullability, check_literal_against_shape, intersect_nullable,
         unify_non_struct_shapes,
@@ -16,6 +17,13 @@ use crate::{
 };
 
 const MAX_UNIFY_DEPTH: usize = 64;
+
+/// Cached shape for fit checks.
+#[derive(Clone, Debug)]
+pub(super) enum FitShape {
+    Leaf(Shape),
+    Disjunction(Vec<Self>),
+}
 
 impl PureLowerer<'_> {
     #[expect(
@@ -97,30 +105,76 @@ impl PureLowerer<'_> {
         literal: &Literal,
         shape: &Shape,
     ) -> Result<LiteralFit, PureExtractError> {
-        let Shape::Ref { target } = shape else {
-            return Ok(literal_fit_resolved(literal, shape));
-        };
         let mut seen = BTreeSet::new();
-        let mut cur = target.clone();
-        while seen.insert(cur.clone()) {
-            match self.lookup_or_expand_fit(path_id, &cur)? {
-                Some(Shape::Ref { target: next }) => cur = next,
-                Some(resolved) => return Ok(literal_fit_resolved(literal, &resolved)),
-                None => return Ok(LiteralFit::Mismatch),
+        let summary = self.capture_fit_shape(shape, &mut BTreeSet::new());
+        self.check_fit_shape(path_id, literal, &summary, &mut seen)
+    }
+
+    fn check_fit_shape(
+        &mut self,
+        path_id: &SchemaId,
+        literal: &Literal,
+        fit: &FitShape,
+        seen: &mut BTreeSet<SchemaId>,
+    ) -> Result<LiteralFit, PureExtractError> {
+        match fit {
+            FitShape::Disjunction(arms) => {
+                let mut saw_unknown = false;
+                for arm in arms {
+                    match self.check_fit_shape(path_id, literal, arm, seen)? {
+                        LiteralFit::Fits => return Ok(LiteralFit::Fits),
+                        LiteralFit::Unknown => saw_unknown = true,
+                        LiteralFit::Mismatch => {}
+                    }
+                }
+                Ok(if saw_unknown { LiteralFit::Unknown } else { LiteralFit::Mismatch })
+            }
+            FitShape::Leaf(Shape::Ref { target }) => {
+                if !seen.insert(target.clone()) {
+                    return Ok(LiteralFit::Mismatch);
+                }
+                self.lookup_or_expand_fit(path_id, target)?
+                    .map_or(Ok(LiteralFit::Mismatch), |resolved| {
+                        self.check_fit_shape(path_id, literal, &resolved, seen)
+                    })
+            }
+            FitShape::Leaf(other) => Ok(check_literal_against_shape(literal, other)),
+        }
+    }
+
+    fn capture_fit_shape(&self, shape: &Shape, seen: &mut BTreeSet<SchemaId>) -> FitShape {
+        let Shape::Disjunction(disj) = shape else {
+            return FitShape::Leaf(shape.clone());
+        };
+        let mut arms = Vec::with_capacity(disj.branches.len());
+        for branch in &disj.branches {
+            if let Some(ref lit) = branch.literal {
+                arms.push(FitShape::Leaf(Shape::Literal {
+                    literal: lit.clone(),
+                }));
+            } else if seen.insert(branch.schema_id.clone()) {
+                if let Some(def) = self.schema.definition(&branch.schema_id) {
+                    arms.push(self.capture_fit_shape(&def.shape, seen));
+                } else {
+                    arms.push(FitShape::Leaf(Shape::Ref {
+                        target: branch.schema_id.clone(),
+                    }));
+                }
+                seen.remove(&branch.schema_id);
             }
         }
-        Ok(LiteralFit::Mismatch)
+        FitShape::Disjunction(arms)
     }
 
     fn lookup_or_expand_fit(
         &mut self,
         path_id: &SchemaId,
         cur: &SchemaId,
-    ) -> Result<Option<Shape>, PureExtractError> {
+    ) -> Result<Option<FitShape>, PureExtractError> {
         if let Some(cached) = self
             .schema
             .definition(cur)
-            .map(|d| Some(d.shape.clone()))
+            .map(|d| Some(self.capture_fit_shape(&d.shape, &mut BTreeSet::new())))
             .or_else(|| self.fit_cache.get(cur).cloned())
         {
             return Ok(cached);
@@ -134,14 +188,65 @@ impl PureLowerer<'_> {
         } else {
             let fit_prefix = format!("{}.$fit.", path_id.as_str());
             let scratch_id = SchemaId::new(format!("{fit_prefix}0"));
-            let expanded = self.try_expand_top_def(&scratch_id, cur, CollapseMode::Standalone)?;
+            let expanded = self.try_expand_top_def(&scratch_id, cur, CollapseMode::Standalone);
+            let summary = match expanded {
+                Ok(Some(exp)) => Some(self.capture_fit_shape(&exp.shape, &mut BTreeSet::new())),
+                Ok(None) => None,
+                Err(PureExtractError::UnsupportedDynamic {
+                    file: _,
+                    detail: _,
+                    span: _,
+                }) => {
+                    self.schema
+                        .definitions
+                        .retain(|id, _| !id.as_str().starts_with(&fit_prefix));
+                    return Ok(None);
+                }
+                Err(
+                    err @ (PureExtractError::Parse {
+                        file: _,
+                        message: _,
+                        span: _,
+                    }
+                    | PureExtractError::InputTooLarge {
+                        file: _,
+                        actual: _,
+                        limit: _,
+                    }
+                    | PureExtractError::Timeout {
+                        file: _,
+                        deadline: _,
+                    }),
+                ) => {
+                    self.schema
+                        .definitions
+                        .retain(|id, _| !id.as_str().starts_with(&fit_prefix));
+                    return Err(err);
+                }
+            };
             self.schema
                 .definitions
                 .retain(|id, _| !id.as_str().starts_with(&fit_prefix));
-            let shape = expanded.map(|exp| exp.shape);
-            self.fit_cache.insert(cur.clone(), shape.clone());
-            Ok(shape)
+            self.fit_cache.insert(cur.clone(), summary.clone());
+            Ok(summary)
         }
+    }
+
+    fn resolve_leaf_for_checks(
+        &mut self,
+        path_id: &SchemaId,
+        target: &SchemaId,
+    ) -> Result<Option<Shape>, PureExtractError> {
+        let mut seen = BTreeSet::new();
+        let mut cur = target.clone();
+        while seen.insert(cur.clone()) {
+            match self.lookup_or_expand_fit(path_id, &cur)? {
+                Some(FitShape::Leaf(Shape::Ref { target: next })) => cur = next,
+                Some(FitShape::Leaf(leaf)) => return Ok(Some(leaf)),
+                Some(FitShape::Disjunction(_)) | None => return Ok(None),
+            }
+        }
+        Ok(None)
     }
 
     fn default_still_fits(
@@ -336,10 +441,13 @@ impl PureLowerer<'_> {
         let (left_shape, right_shape, mut merged_shape) = if existing.schema_id
             == incoming.schema_id
         {
-            let shared = Shape::Ref {
+            let shared_ref = Shape::Ref {
                 target: existing.schema_id.clone(),
             };
-            (shared.clone(), shared.clone(), shared)
+            let resolved = self
+                .resolve_leaf_for_checks(&merged_id, &existing.schema_id)?
+                .unwrap_or_else(|| shared_ref.clone());
+            (resolved.clone(), resolved, shared_ref)
         } else {
             let left_shape = self.resolve_field_shape(&existing.schema_id, &left_scratch, span)?;
             let right_shape =
@@ -367,7 +475,12 @@ impl PureLowerer<'_> {
         if let Some(lit) = existing.default_literal.clone() {
             let nullability =
                 if existing.nullable { Nullability::Nullable } else { Nullability::NonNull };
-            if !self.default_still_fits(&merged_id, &lit, &merged_shape, nullability, span)? {
+            let check_shape = if existing.schema_id == incoming.schema_id {
+                &left_shape
+            } else {
+                &merged_shape
+            };
+            if !self.default_still_fits(&merged_id, &lit, check_shape, nullability, span)? {
                 existing.default_literal = None;
             }
         }
@@ -402,6 +515,9 @@ impl PureLowerer<'_> {
             if let Some(mut def) = self.schema.definitions.remove(&old_key) {
                 let new_key = rewrite_schema_id(&old_key, old_str, new_str);
                 if !self.schema.definitions.contains_key(&new_key) {
+                    if def.rust_stem == to_rust_stem(old_key.as_str()) {
+                        def.rust_stem = to_rust_stem(new_key.as_str());
+                    }
                     def.id = new_key.clone();
                     new_key.as_str().clone_into(&mut def.cue_path);
                     rewrite_shape_prefix(&mut def.shape, old_str, new_str);
@@ -429,6 +545,9 @@ impl PureLowerer<'_> {
         for old_key in keys {
             if let Some(mut def) = self.schema.definitions.remove(&old_key) {
                 let new_key = rewrite_schema_id(&old_key, old_str, new_str);
+                if def.rust_stem == to_rust_stem(old_key.as_str()) {
+                    def.rust_stem = to_rust_stem(new_key.as_str());
+                }
                 def.id = new_key.clone();
                 new_key.as_str().clone_into(&mut def.cue_path);
                 rewrite_shape_prefix(&mut def.shape, old_str, new_str);
@@ -458,18 +577,6 @@ impl PureLowerer<'_> {
             }
         }
     }
-}
-
-fn literal_fit_resolved(literal: &Literal, shape: &Shape) -> LiteralFit {
-    if let Shape::Disjunction(disj) = shape
-        && disj
-            .branches
-            .iter()
-            .any(|b| b.literal.as_ref() == Some(literal))
-    {
-        return LiteralFit::Fits;
-    }
-    check_literal_against_shape(literal, shape)
 }
 
 fn rewrite_schema_id(id: &SchemaId, old_prefix: &str, new_prefix: &str) -> SchemaId {

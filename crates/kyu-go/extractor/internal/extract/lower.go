@@ -450,6 +450,13 @@ func boundShapeFromValue(arg cue.Value, edge ir.BoundEdge, isMin bool) (ir.Shape
 	}
 }
 
+type armRecord struct {
+	id        string
+	isDefault bool
+	raw       cue.Value
+	lowered   loweredValue
+}
+
 func (l *lowerer) lowerDisjunction(pathID string, whole cue.Value, rawArgs []cue.Value, mode collapseMode) (loweredValue, error) {
 	flat := flattenOp(cue.OrOp, rawArgs)
 	defVal, hasDefault := whole.Default()
@@ -460,12 +467,6 @@ func (l *lowerer) lowerDisjunction(pathID string, whole cue.Value, rawArgs []cue
 		}
 	}
 
-	type armRecord struct {
-		id        string
-		isDefault bool
-		raw       cue.Value
-		lowered   loweredValue
-	}
 	arms := make([]armRecord, 0, len(flat))
 	for idx, arm := range flat {
 		armID := fmt.Sprintf("%s.%d", pathID, idx)
@@ -477,13 +478,20 @@ func (l *lowerer) lowerDisjunction(pathID string, whole cue.Value, rawArgs []cue
 		arms = append(arms, armRecord{id: armID, isDefault: isDef, raw: arm, lowered: lowered})
 	}
 
-	if mode == collapseStructField && len(arms) == 2 {
-		a, b := arms[0], arms[1]
-		if collapsed, ok := tryCollapseGoPair(a.isDefault, a.raw, a.lowered, b.raw, b.lowered, defLit); ok {
-			return collapsed, nil
-		}
-		if collapsed, ok := tryCollapseGoPair(b.isDefault, b.raw, b.lowered, a.raw, a.lowered, defLit); ok {
-			return collapsed, nil
+	if mode == collapseStructField {
+		switch len(arms) {
+		case 2:
+			a, b := arms[0], arms[1]
+			if collapsed, ok := tryCollapseGoPair(a.isDefault, a.raw, a.lowered, b.raw, b.lowered, defLit); ok {
+				return collapsed, nil
+			}
+			if collapsed, ok := tryCollapseGoPair(b.isDefault, b.raw, b.lowered, a.raw, a.lowered, defLit); ok {
+				return collapsed, nil
+			}
+		case 3:
+			if collapsed, ok := tryCollapseGoNullableDefaultTriple(arms, defLit); ok {
+				return collapsed, nil
+			}
 		}
 	}
 
@@ -745,13 +753,50 @@ func tryCollapseGoPair(
 		return loweredValue{}, false
 	}
 	if isNullShape(first.shape) && !isNullShape(second.shape) {
+		lit := second.defaultLiteral
+		if lit == nil && defLit != nil {
+			lit = defLit
+		}
 		return loweredValue{
 			shape:          second.shape,
-			defaultLiteral: second.defaultLiteral,
+			defaultLiteral: lit,
 			nullable:       true,
 		}, true
 	}
 	return loweredValue{}, false
+}
+
+func tryCollapseGoNullableDefaultTriple(arms []armRecord, defLit ir.Literal) (loweredValue, bool) {
+	if defLit == nil || len(arms) != 3 {
+		return loweredValue{}, false
+	}
+	hasNull := false
+	var litArm *armRecord
+	var targetArm *armRecord
+	for idx := range arms {
+		arm := &arms[idx]
+		switch {
+		case !arm.isDefault && isNullShape(arm.lowered.shape) && !hasNull:
+			hasNull = true
+		case arm.isDefault && isLiteralShape(arm.lowered.shape) && !isNullShape(arm.lowered.shape) && litArm == nil:
+			litArm = arm
+		case !arm.isDefault && !isNullShape(arm.lowered.shape) && !isLiteralShape(arm.lowered.shape) && targetArm == nil:
+			targetArm = arm
+		default:
+			return loweredValue{}, false
+		}
+	}
+	if !hasNull || litArm == nil || targetArm == nil {
+		return loweredValue{}, false
+	}
+	if targetArm.raw.Unify(litArm.raw).Err() != nil {
+		return loweredValue{}, false
+	}
+	return loweredValue{
+		shape:          targetArm.lowered.shape,
+		defaultLiteral: defLit,
+		nullable:       true,
+	}, true
 }
 
 func isLiteralShape(s ir.Shape) bool {

@@ -61,7 +61,7 @@ impl PureLowerer<'_> {
         }
 
         if matches!(collapse_mode, CollapseMode::StructField)
-            && let Some(collapsed) = self.try_collapse_binary_disjunction(path_id, &lowered_arms)?
+            && let Some(collapsed) = self.try_collapse_field_disjunction(path_id, &lowered_arms)?
         {
             return Ok(collapsed);
         }
@@ -390,21 +390,64 @@ impl PureLowerer<'_> {
             tail,
         })))
     }
-    fn try_collapse_binary_disjunction(
+    fn try_collapse_field_disjunction(
         &mut self,
         path_id: &SchemaId,
         arms: &[(SchemaId, bool, LoweredExpr, Vec<RawAttribute>)],
     ) -> Result<Option<LoweredExpr>, PureExtractError> {
-        let [(_, def_a, low_a, _), (_, def_b, low_b, _)] = arms else {
-            return Ok(None);
-        };
-        let mark_a = if *def_a { DefaultMark::Marked } else { DefaultMark::Plain };
-        let mark_b = if *def_b { DefaultMark::Marked } else { DefaultMark::Plain };
-        self.collapse_pair(path_id, mark_a, low_a, low_b)?
-            .map_or_else(
-                || self.collapse_pair(path_id, mark_b, low_b, low_a),
-                |collapsed| Ok(Some(collapsed)),
+        match arms {
+            [(_, def_a, low_a, _), (_, def_b, low_b, _)] => {
+                let mark_a = if *def_a { DefaultMark::Marked } else { DefaultMark::Plain };
+                let mark_b = if *def_b { DefaultMark::Marked } else { DefaultMark::Plain };
+                self.collapse_pair(path_id, mark_a, low_a, low_b)?
+                    .map_or_else(
+                        || self.collapse_pair(path_id, mark_b, low_b, low_a),
+                        |collapsed| Ok(Some(collapsed)),
+                    )
+            }
+            [first, second, third] => {
+                self.collapse_nullable_default_triple(path_id, [first, second, third])
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn collapse_nullable_default_triple(
+        &mut self,
+        path_id: &SchemaId,
+        arms: [&(SchemaId, bool, LoweredExpr, Vec<RawAttribute>); 3],
+    ) -> Result<Option<LoweredExpr>, PureExtractError> {
+        let mut has_null = false;
+        let mut default_lit = None;
+        let mut target = None;
+        for (_, is_default, lowered, _) in arms {
+            let is_null = is_null_shape(&lowered.shape);
+            let is_lit = matches!(lowered.shape, Shape::Literal { literal: _ });
+            match (*is_default, is_null, is_lit) {
+                (false, true, _) if !has_null => has_null = true,
+                (true, false, true)
+                    if default_lit.is_none()
+                        && let Shape::Literal { literal } = &lowered.shape =>
+                {
+                    default_lit = Some(literal.clone());
+                }
+                (false, false, false) if target.is_none() => {
+                    target = Some(lowered);
+                }
+                _ => return Ok(None),
+            }
+        }
+        if has_null
+            && let (Some(lit), Some(target_expr)) = (default_lit, target)
+            && matches!(
+                self.literal_fits_shape(path_id, &lit, &target_expr.shape)?,
+                LiteralFit::Fits
             )
+        {
+            Ok(Some(target_expr.clone().with_default(lit).into_nullable()))
+        } else {
+            Ok(None)
+        }
     }
 
     fn collapse_pair(
