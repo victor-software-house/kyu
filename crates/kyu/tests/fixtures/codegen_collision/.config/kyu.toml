@@ -1,0 +1,7 @@
+[[targets]]
+schema = "schemas/a.cue"
+out_dir = "out/shared"
+
+[[targets]]
+schema = "schemas/b.cue"
+out_dir = "out/shared"

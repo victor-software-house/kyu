@@ -17,7 +17,7 @@ use crate::{
     EmitError, EmitOutput, EmittedModule,
     cycles::CycleSet,
     layout::{partition_roots, render_mod_index, render_module},
-    naming::{make_type_ident, to_pascal_case},
+    naming::{allocate_unique_name, make_type_ident, to_pascal_case},
     rust_syntax::{
         TraitCaps, UsedImport, bytes_type_tokens, choose_int_name, compute_trait_caps,
         deprecated_attr_tokens, doc_attr_tokens, list_type_tokens, parse_derive_path, scalar_ident,
@@ -25,27 +25,66 @@ use crate::{
     },
 };
 
+const RESERVED_TYPE_NAMES: &[&str] = &[
+    "Arc",
+    "BTreeMap",
+    "Box",
+    "Clone",
+    "Copy",
+    "Debug",
+    "Default",
+    "Deserialize",
+    "Eq",
+    "Err",
+    "Hash",
+    "JsonValue",
+    "None",
+    "Ok",
+    "Option",
+    "PartialEq",
+    "Result",
+    "Serialize",
+    "Some",
+    "String",
+    "Vec",
+];
+
 /// Emits one or more Rust modules for `schema` according to `config.layout`.
 pub(crate) fn emit_all(schema: &Schema, config: &Config) -> Result<EmitOutput, EmitError> {
     let cycles = CycleSet::analyze(schema, config.recursive)?;
     let trait_caps = compute_trait_caps(schema, config);
     let pkg_attr = parse_package_attrs(schema)?;
-    let type_names = preassign_root_names(schema)?;
+    let (type_names, initial_used) = preassign_root_names(schema)?;
     let mut diagnostics = Vec::new();
 
     let groups = partition_roots(schema, config.layout);
+    let mut root_owners = BTreeMap::new();
+    for (file_name, roots) in &groups {
+        let stem = file_name.strip_suffix(".rs").unwrap_or(file_name);
+        for root_id in roots {
+            root_owners.insert(root_id.clone(), stem.to_owned());
+        }
+    }
+
     let mut modules = Vec::with_capacity(groups.len() + 1);
     for (file_name, roots) in groups {
+        let current_stem = file_name
+            .strip_suffix(".rs")
+            .unwrap_or(&file_name)
+            .to_owned();
         let mut emitter = ModuleEmitter {
             schema,
             config,
             pkg_attr: &pkg_attr,
             cycles: &cycles,
             trait_caps: &trait_caps,
+            root_owners: &root_owners,
+            current_module_stem: current_stem,
             type_names: type_names.clone(),
-            used_type_names: type_names.values().cloned().collect(),
+            used_type_names: initial_used.clone(),
             emitted_ids: BTreeSet::new(),
             imports: BTreeSet::new(),
+            cross_imports: BTreeMap::new(),
             declarations: Vec::new(),
             default_fns: Vec::new(),
             needs_double_option: false,
@@ -72,6 +111,7 @@ pub(crate) fn emit_all(schema: &Schema, config: &Config) -> Result<EmitOutput, E
         let source = render_module(
             config,
             &emitter.imports,
+            &emitter.cross_imports,
             &emitter.declarations,
             &emitter.default_fns,
         )?;
@@ -128,10 +168,13 @@ pub(crate) struct ModuleEmitter<'a> {
     pub(crate) pkg_attr: &'a RustAttr,
     pub(crate) cycles: &'a CycleSet,
     pub(crate) trait_caps: &'a BTreeMap<SchemaId, TraitCaps>,
+    pub(crate) root_owners: &'a BTreeMap<SchemaId, String>,
+    pub(crate) current_module_stem: String,
     pub(crate) type_names: BTreeMap<SchemaId, String>,
     pub(crate) used_type_names: BTreeSet<String>,
     pub(crate) emitted_ids: BTreeSet<SchemaId>,
     pub(crate) imports: BTreeSet<UsedImport>,
+    pub(crate) cross_imports: BTreeMap<String, BTreeSet<String>>,
     pub(crate) declarations: Vec<TokenStream>,
     pub(crate) default_fns: Vec<TokenStream>,
     pub(crate) needs_double_option: bool,
@@ -189,23 +232,32 @@ impl ModuleEmitter<'_> {
                 self.emit_struct(def, st, type_name, def_attr, &rule_notes)?;
             }
             Shape::Disjunction(disj) => {
-                self.emit_disjunction(def, disj, type_name, def_attr)?;
+                self.emit_disjunction(def, disj, type_name, def_attr, &rule_notes)?;
             }
             Shape::Alias { target, newtype } => {
-                let inner_ty =
-                    self.resolve_type_expr(&def.id, target, &format!("{type_name}Inner"))?;
+                let mut notes = rule_notes;
+                let inner_ty = self.resolve_type_expr(
+                    &def.id,
+                    target,
+                    &format!("{type_name}Inner"),
+                    &mut notes,
+                )?;
                 let form = if *newtype || def_attr.newtype {
                     AliasForm::Newtype
                 } else {
                     AliasForm::TypeAlias
                 };
-                self.emit_alias_or_newtype(def, type_name, def_attr, &inner_ty, form, &rule_notes)?;
+                self.emit_alias_or_newtype(def, type_name, def_attr, &inner_ty, form, &notes)?;
             }
             Shape::Constrained { inner, rules } => {
                 let mut notes = rule_notes;
                 notes.extend(self.handle_unmapped_rules(def, rules)?);
-                let inner_ty =
-                    self.resolve_type_expr(&def.id, inner, &format!("{type_name}Inner"))?;
+                let inner_ty = self.resolve_type_expr(
+                    &def.id,
+                    inner,
+                    &format!("{type_name}Inner"),
+                    &mut notes,
+                )?;
                 let form = if def_attr.newtype { AliasForm::Newtype } else { AliasForm::TypeAlias };
                 self.emit_alias_or_newtype(def, type_name, def_attr, &inner_ty, form, &notes)?;
             }
@@ -220,10 +272,15 @@ impl ModuleEmitter<'_> {
             | Shape::Map(_)
             | Shape::Ref { target: _ }
             | Shape::Any => {
-                let inner_ty =
-                    self.shape_to_type_expr(&def.id, &def.shape, &format!("{type_name}Inner"))?;
+                let mut notes = rule_notes;
+                let inner_ty = self.shape_to_type_expr(
+                    &def.id,
+                    &def.shape,
+                    &format!("{type_name}Inner"),
+                    &mut notes,
+                )?;
                 let form = if def_attr.newtype { AliasForm::Newtype } else { AliasForm::TypeAlias };
-                self.emit_alias_or_newtype(def, type_name, def_attr, &inner_ty, form, &rule_notes)?;
+                self.emit_alias_or_newtype(def, type_name, def_attr, &inner_ty, form, &notes)?;
             }
         }
         Ok(())
@@ -257,16 +314,15 @@ impl ModuleEmitter<'_> {
         let mut field_tokens = Vec::with_capacity(st.fields.len() + 1);
         let mut used_field_names = BTreeSet::new();
         for field in &st.fields {
-            if let Some((rust_name, tokens)) =
-                self.emit_struct_field(def, type_name, field, Some(&vis))?
+            if let Some(tokens) =
+                self.emit_struct_field(def, type_name, field, Some(&vis), &mut used_field_names)?
             {
-                used_field_names.insert(rust_name);
                 field_tokens.push(tokens);
             }
         }
 
         if let Some(extra_field) =
-            self.emit_open_or_pattern_field(def, st, type_name, &vis, &used_field_names)?
+            self.emit_open_or_pattern_field(def, st, type_name, &vis, &mut used_field_names)?
         {
             field_tokens.push(extra_field);
         }
@@ -346,9 +402,17 @@ impl ModuleEmitter<'_> {
         parent_id: &SchemaId,
         target_id: &SchemaId,
         hint_name: &str,
+        inline_notes: &mut Vec<String>,
     ) -> Result<TokenStream, EmitError> {
         if let Some(name) = self.type_names.get(target_id).cloned() {
-            if !self.emitted_ids.contains(target_id) && target_id != parent_id {
+            if let Some(owner) = self.root_owners.get(target_id)
+                && *owner != self.current_module_stem
+            {
+                self.cross_imports
+                    .entry(owner.clone())
+                    .or_default()
+                    .insert(name.clone());
+            } else if !self.emitted_ids.contains(target_id) && target_id != parent_id {
                 let _ = self.emit_definition(target_id, Some(&name))?;
             }
             let ident = make_type_ident(&name, target_id.as_str(), None)?;
@@ -368,7 +432,8 @@ impl ModuleEmitter<'_> {
             let ident = make_type_ident(&name, &def.cue_path, def.span.as_ref())?;
             Ok(quote! { #ident })
         } else {
-            self.shape_to_type_expr(target_id, &def.shape, hint_name)
+            inline_notes.extend(self.handle_unmapped_rules(def, &def.rules)?);
+            self.shape_to_type_expr(target_id, &def.shape, hint_name, inline_notes)
         }
     }
 
@@ -377,6 +442,7 @@ impl ModuleEmitter<'_> {
         owner_id: &SchemaId,
         shape: &Shape,
         hint_name: &str,
+        inline_notes: &mut Vec<String>,
     ) -> Result<TokenStream, EmitError> {
         match shape {
             Shape::Primitive {
@@ -386,8 +452,12 @@ impl ModuleEmitter<'_> {
             } => Ok(self.primitive_type_tokens(*scalar, numeric_bounds.as_ref())),
             Shape::Literal { literal } => Ok(self.literal_type_tokens(literal)),
             Shape::List(list) => {
-                let elem =
-                    self.resolve_type_expr(owner_id, &list.element, &format!("{hint_name}Item"))?;
+                let elem = self.resolve_type_expr(
+                    owner_id,
+                    &list.element,
+                    &format!("{hint_name}Item"),
+                    inline_notes,
+                )?;
                 Ok(list_type_tokens(&elem, self.config.list_repr))
             }
             Shape::Map(map) => {
@@ -397,6 +467,7 @@ impl ModuleEmitter<'_> {
                     owner_id,
                     &map.entry_schema,
                     &format!("{hint_name}Entry"),
+                    inline_notes,
                 )?;
                 Ok(quote! { BTreeMap<#key, #val> })
             }
@@ -410,20 +481,25 @@ impl ModuleEmitter<'_> {
                 } else {
                     let mut elems = Vec::with_capacity(tuple.elements.len());
                     for (idx, elem_id) in tuple.elements.iter().enumerate() {
-                        elems.push(self.resolve_type_expr(
+                        let elem_ty = self.resolve_type_expr(
                             owner_id,
                             elem_id,
                             &format!("{hint_name}Elem{idx}"),
-                        )?);
+                            inline_notes,
+                        )?;
+                        elems.push(self.wrap_cyclic_expr(owner_id, elem_id, elem_ty, None));
                     }
                     Ok(quote! { (#(#elems,)*) })
                 }
             }
             Shape::Ref { target } | Shape::Alias { target, newtype: _ } => {
-                self.resolve_type_expr(owner_id, target, hint_name)
+                self.resolve_type_expr(owner_id, target, hint_name, inline_notes)
             }
-            Shape::Constrained { inner, rules: _ } => {
-                self.resolve_type_expr(owner_id, inner, hint_name)
+            Shape::Constrained { inner, rules } => {
+                if let Some(def) = self.schema.definition(owner_id) {
+                    inline_notes.extend(self.handle_unmapped_rules(def, rules)?);
+                }
+                self.resolve_type_expr(owner_id, inner, hint_name, inline_notes)
             }
             Shape::Any => {
                 self.imports.insert(UsedImport::JsonDynamic);
@@ -479,14 +555,13 @@ impl ModuleEmitter<'_> {
         }
     }
 
-    pub(crate) fn wrap_cyclic_expr(
-        &mut self,
+    pub(crate) fn effective_indirection(
+        &self,
         from: &SchemaId,
         to: &SchemaId,
-        ty: TokenStream,
         explicit: Option<FieldIndirection>,
-    ) -> TokenStream {
-        let mode = match explicit {
+    ) -> Option<FieldIndirection> {
+        match explicit {
             Some(FieldIndirection::Box) => Some(FieldIndirection::Box),
             Some(FieldIndirection::Arc) => Some(FieldIndirection::Arc),
             None if self.cycles.is_cyclic_edge(from, to) => match self.config.recursive {
@@ -495,8 +570,17 @@ impl ModuleEmitter<'_> {
                 RecursiveMode::Error => None,
             },
             None => None,
-        };
-        match mode {
+        }
+    }
+
+    pub(crate) fn wrap_cyclic_expr(
+        &mut self,
+        from: &SchemaId,
+        to: &SchemaId,
+        ty: TokenStream,
+        explicit: Option<FieldIndirection>,
+    ) -> TokenStream {
+        match self.effective_indirection(from, to, explicit) {
             Some(FieldIndirection::Box) => quote! { Box<#ty> },
             Some(FieldIndirection::Arc) => {
                 self.imports.insert(UsedImport::Arc);
@@ -663,9 +747,14 @@ fn parse_package_attrs(schema: &Schema) -> Result<RustAttr, EmitError> {
     parse_rust_attributes(AttrScope::Package, &pkg.attributes).map_err(EmitError::from)
 }
 
-fn preassign_root_names(schema: &Schema) -> Result<BTreeMap<SchemaId, String>, EmitError> {
+fn preassign_root_names(
+    schema: &Schema,
+) -> Result<(BTreeMap<SchemaId, String>, BTreeSet<String>), EmitError> {
     let mut map = BTreeMap::new();
-    let mut used = BTreeSet::new();
+    let mut used: BTreeSet<String> = RESERVED_TYPE_NAMES
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
     for root_id in &schema.roots {
         let Some(def) = schema.definition(root_id) else {
             continue;
@@ -677,19 +766,5 @@ fn preassign_root_names(schema: &Schema) -> Result<BTreeMap<SchemaId, String>, E
         let unique = allocate_unique_name(&base, &mut used);
         map.insert(root_id.clone(), unique);
     }
-    Ok(map)
-}
-
-fn allocate_unique_name(base: &str, used: &mut BTreeSet<String>) -> String {
-    if used.insert(base.to_owned()) {
-        return base.to_owned();
-    }
-    let mut suffix = 2usize;
-    loop {
-        let candidate = format!("{base}{suffix}");
-        if used.insert(candidate.clone()) {
-            return candidate;
-        }
-        suffix += 1;
-    }
+    Ok((map, used))
 }

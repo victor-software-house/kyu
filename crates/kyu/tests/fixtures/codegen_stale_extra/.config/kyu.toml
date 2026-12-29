@@ -1,0 +1,3 @@
+[[targets]]
+schema = "schemas/service.cue"
+out_dir = "out/generated"

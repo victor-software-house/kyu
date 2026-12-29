@@ -6,7 +6,7 @@ use ctl_fixture::{fixtures, suite};
 use insta::assert_snapshot;
 use kyu::{
     Backend, Config, Preset, Validation,
-    codegen::{Generator, Mode, sync_from_root},
+    codegen::{Generator, Mode, sync_from_root, sync_from_root_report},
     config::Layout,
 };
 use rstest::rstest;
@@ -131,10 +131,63 @@ fn generator_builder_options_and_error_paths() {
         .backend(Backend::Pure)
         .sync(Mode::Write)
         .expect_err("directory target under pure backend must fail");
-    assert_eq!(dir_err.code(), "kyu.feature_disabled");
+    let expected_dir_code = if cfg!(feature = "go") {
+        "kyu.codegen.invalid_target"
+    } else {
+        "kyu.feature_disabled"
+    };
+    assert_eq!(dir_err.code(), expected_dir_code);
 
     let empty_root = suite.scenario("codegen_empty");
     let missing_targets =
         sync_from_root(empty_root.path(), Mode::Check).expect_err("empty root has no targets");
     assert_eq!(missing_targets.code(), "kyu.codegen.missing_target");
+}
+
+#[rstest]
+fn sync_from_root_rejects_colliding_target_outputs() {
+    let tree = fixtures!("codegen_collision");
+    let suite = suite!();
+    let root = suite.scenario("codegen_collision").seed(&tree);
+
+    let err = sync_from_root(root.path(), Mode::Write)
+        .expect_err("targets emitting to the same path must fail");
+    assert_eq!(err.code(), "kyu.codegen.invalid_target");
+}
+
+#[rstest]
+fn sync_reconciles_stale_generated_files_without_touching_handwritten_files() {
+    let tree = fixtures!("codegen_stale_extra");
+    let suite = suite!();
+    let root = suite.scenario("codegen_stale_extra").seed(&tree);
+
+    let report = sync_from_root_report(root.path(), Mode::Write)
+        .expect("write should prune stale generated files");
+    assert_eq!(report.files.len(), 1);
+    assert!(!root.path().join("out/generated/stale_old.rs").exists());
+    assert!(root.path().join("out/generated/hand_written.rs").exists());
+
+    sync_from_root(root.path(), Mode::Check).expect("fresh check after pruning should pass");
+
+    let check_root = suite.scenario("codegen_stale_extra_check").seed(&tree);
+    let drift = sync_from_root(check_root.path(), Mode::Check)
+        .expect_err("stale generated file must trigger drift");
+    assert_eq!(drift.code(), "kyu.codegen.drift");
+}
+
+#[rstest]
+#[case::empty("")]
+#[case::rooted("/out")]
+fn generator_rejects_empty_or_rooted_paths(#[case] bad_out: &str) {
+    let tree = fixtures!("codegen");
+    let suite = suite!();
+    let root = suite.scenario("codegen_bad_paths").seed(&tree);
+
+    let err = Generator::builder()
+        .root(root.path())
+        .schema("schemas/service.cue")
+        .out_dir(bad_out)
+        .sync(Mode::Write)
+        .expect_err("empty or rooted path must be rejected");
+    assert_eq!(err.code(), "kyu.codegen.invalid_path");
 }

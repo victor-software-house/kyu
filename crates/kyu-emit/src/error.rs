@@ -59,6 +59,16 @@ pub enum EmitError {
         /// Optional `CUE` source span.
         span: Option<SourceSpan>,
     },
+    /// Concrete `CUE` literal cannot be represented in generated Rust or JSON.
+    #[error("unsupported literal on `{path}`: {detail}")]
+    UnsupportedLiteral {
+        /// `CUE` path where the literal appeared.
+        path: String,
+        /// Explanation of why the literal cannot be emitted.
+        detail: String,
+        /// Optional `CUE` source span.
+        span: Option<SourceSpan>,
+    },
 }
 
 impl EmitError {
@@ -87,6 +97,15 @@ impl EmitError {
         }
     }
 
+    pub(crate) fn unsupported_literal(def: &kyu_ir::Definition, detail: impl Into<String>) -> Self {
+        let span = def.span.clone();
+        Self::UnsupportedLiteral {
+            path: def.cue_path.clone(),
+            detail: detail.into(),
+            span,
+        }
+    }
+
     /// Returns the stable dot-namespaced diagnostic code for this failure.
     #[must_use]
     pub const fn code(&self) -> &'static str {
@@ -106,6 +125,11 @@ impl EmitError {
                 detail: _,
                 span: _,
             } => "kyu.emit.invalid_override",
+            Self::UnsupportedLiteral {
+                path: _,
+                detail: _,
+                span: _,
+            } => "kyu.emit.unsupported_literal",
         }
     }
 
@@ -122,6 +146,11 @@ impl EmitError {
                 span,
             }
             | Self::InvalidOverride {
+                path: _,
+                detail: _,
+                span,
+            }
+            | Self::UnsupportedLiteral {
                 path: _,
                 detail: _,
                 span,

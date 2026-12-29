@@ -2,7 +2,9 @@
 
 use std::collections::BTreeSet;
 
-use kyu_config::{AttrScope, ClosedStructs, EnumTagStyle, RustAttr, parse_rust_attributes};
+use kyu_config::{
+    AttrScope, ClosedStructs, EnumTagStyle, OpenStructs, RustAttr, parse_rust_attributes,
+};
 use kyu_ir::{
     Definition, DisjunctionBranch, DisjunctionForm, DisjunctionShape, Literal, Scalar, Schema,
     SchemaId, Shape, StructOpenness, StructShape,
@@ -14,9 +16,54 @@ use crate::{
     EmitError,
     emitter::{EnumDefault, EnumDeriveMode, ModuleEmitter},
     literal_enum::literal_variant_stem,
-    naming::{make_type_ident, to_kebab_case, to_pascal_case},
+    naming::{
+        allocate_unique_name, make_type_ident, raw_ident_name, serde_kebab_case, to_pascal_case,
+    },
     rust_syntax::{UsedImport, deprecated_attr_tokens, doc_attr_tokens, vis_tokens},
 };
+
+/// Shared string enum variant info.
+pub(crate) struct StringEnumVariant<'a> {
+    pub(crate) branch: &'a DisjunctionBranch,
+    pub(crate) wire: String,
+    pub(crate) ident_name: String,
+    pub(crate) var_ident: Ident,
+    pub(crate) aliases: Vec<String>,
+}
+
+/// Resolves string enum variants with shared names.
+pub(crate) fn resolve_string_enum_variants<'a>(
+    def: &Definition,
+    disj: &'a DisjunctionShape,
+    def_attr: &RustAttr,
+) -> Result<Vec<StringEnumVariant<'a>>, EmitError> {
+    let mut used_names = BTreeSet::new();
+    let mut out = Vec::with_capacity(disj.branches.len());
+    for (idx, branch) in disj.branches.iter().enumerate() {
+        let wire = if let Some(Literal::String { text }) = &branch.literal {
+            text.clone()
+        } else {
+            format!("variant_{idx}")
+        };
+        let branch_attr = parse_rust_attributes(AttrScope::Field, &branch.attributes)?;
+        let base_name = branch_attr
+            .name
+            .clone()
+            .unwrap_or_else(|| to_pascal_case(&wire));
+        let unique_name = allocate_unique_name(&base_name, &mut used_names);
+        let var_ident = make_type_ident(&unique_name, &def.cue_path, def.span.as_ref())?;
+        let ident_name = raw_ident_name(&var_ident);
+        let aliases = collect_variant_aliases(def_attr, &branch_attr, &wire, &unique_name);
+        out.push(StringEnumVariant {
+            branch,
+            wire,
+            ident_name,
+            var_ident,
+            aliases,
+        });
+    }
+    Ok(out)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CaseStyle {
@@ -47,16 +94,23 @@ impl ModuleEmitter<'_> {
         disj: &DisjunctionShape,
         type_name: &str,
         def_attr: &RustAttr,
+        rule_notes: &[String],
     ) -> Result<(), EmitError> {
         match disj.form {
-            DisjunctionForm::Nullable => self.emit_nullable_alias(def, disj, type_name, def_attr),
-            DisjunctionForm::StringEnum => self.emit_string_enum(def, disj, type_name, def_attr),
-            DisjunctionForm::LiteralEnum => self.emit_literal_enum(def, disj, type_name, def_attr),
+            DisjunctionForm::Nullable => {
+                self.emit_nullable_alias(def, disj, type_name, def_attr, rule_notes)
+            }
+            DisjunctionForm::StringEnum => {
+                self.emit_string_enum(def, disj, type_name, def_attr, rule_notes)
+            }
+            DisjunctionForm::LiteralEnum => {
+                self.emit_literal_enum(def, disj, type_name, def_attr, rule_notes)
+            }
             DisjunctionForm::TaggedStruct => {
-                self.emit_tagged_struct_enum(def, disj, type_name, def_attr)
+                self.emit_tagged_struct_enum(def, disj, type_name, def_attr, rule_notes)
             }
             DisjunctionForm::Untagged | DisjunctionForm::Mixed => {
-                self.emit_untagged_enum(def, disj, type_name, def_attr)
+                self.emit_untagged_enum(def, disj, type_name, def_attr, rule_notes)
             }
         }
     }
@@ -67,14 +121,23 @@ impl ModuleEmitter<'_> {
         disj: &DisjunctionShape,
         type_name: &str,
         def_attr: &RustAttr,
+        rule_notes: &[String],
     ) -> Result<(), EmitError> {
+        let mut docs_lines = def.docs.clone();
+        docs_lines.extend(rule_notes.iter().cloned());
         let inner_branch = disj
             .branches
             .iter()
             .find(|branch| !matches!(branch.literal, Some(Literal::Null)))
             .or_else(|| disj.branches.first());
         let inner_ty = if let Some(branch) = inner_branch {
-            self.resolve_type_expr(&def.id, &branch.schema_id, &format!("{type_name}Value"))?
+            let ty = self.resolve_type_expr(
+                &def.id,
+                &branch.schema_id,
+                &format!("{type_name}Value"),
+                &mut docs_lines,
+            )?;
+            self.wrap_cyclic_expr(&def.id, &branch.schema_id, ty, None)
         } else {
             self.imports.insert(UsedImport::JsonDynamic);
             quote! { JsonValue }
@@ -82,7 +145,7 @@ impl ModuleEmitter<'_> {
         let ident = make_type_ident(type_name, &def.cue_path, def.span.as_ref())?;
         let vis = vis_tokens(self.effective_vis(def_attr));
         let docs = doc_attr_tokens(
-            &def.docs,
+            &docs_lines,
             &format!("Nullable `{}` value.", def.cue_path),
             self.config,
         );
@@ -101,11 +164,14 @@ impl ModuleEmitter<'_> {
         disj: &DisjunctionShape,
         type_name: &str,
         def_attr: &RustAttr,
+        rule_notes: &[String],
     ) -> Result<(), EmitError> {
         let ident = make_type_ident(type_name, &def.cue_path, def.span.as_ref())?;
         let vis = vis_tokens(self.effective_vis(def_attr));
+        let mut docs_lines = def.docs.clone();
+        docs_lines.extend(rule_notes.iter().cloned());
         let docs = doc_attr_tokens(
-            &def.docs,
+            &docs_lines,
             &format!("Generated `{}` string enum.", def.cue_path),
             self.config,
         );
@@ -117,28 +183,11 @@ impl ModuleEmitter<'_> {
                 EnumDefault::None
             };
 
-        let mut used_names = BTreeSet::new();
-        let mut variants_meta = Vec::with_capacity(disj.branches.len());
-        for (idx, branch) in disj.branches.iter().enumerate() {
-            let wire = if let Some(Literal::String { text }) = &branch.literal {
-                text.clone()
-            } else {
-                format!("variant_{idx}")
-            };
-            let branch_attr = parse_rust_attributes(AttrScope::Field, &branch.attributes)?;
-            let base_name = branch_attr
-                .name
-                .clone()
-                .unwrap_or_else(|| to_pascal_case(&wire));
-            let unique_name = unique_variant_name(&base_name, &mut used_names);
-            let var_ident = make_type_ident(&unique_name, &def.cue_path, def.span.as_ref())?;
-            let aliases = collect_variant_aliases(def_attr, &branch_attr, &wire, &unique_name);
-            variants_meta.push((branch, wire, unique_name, var_ident, aliases));
-        }
+        let variants_meta = resolve_string_enum_variants(def, disj, def_attr)?;
 
         let case_style = if variants_meta
             .iter()
-            .all(|(_, wire, unique_name, _, _)| to_kebab_case(unique_name) == *wire)
+            .all(|v| serde_kebab_case(&v.ident_name) == v.wire)
         {
             CaseStyle::KebabAll
         } else {
@@ -155,19 +204,25 @@ impl ModuleEmitter<'_> {
         let non_exhaustive = self.non_exhaustive_attr(def_attr);
 
         let mut variant_tokens = Vec::with_capacity(variants_meta.len());
-        for (branch, wire, unique_name, var_ident, aliases) in variants_meta {
-            let fallback_doc = if branch.is_default && self.config.emit_defaults {
-                format!(r#"Default variant (`"{wire}"`)."#)
+        for variant in variants_meta {
+            let fallback_doc = if variant.branch.is_default && self.config.emit_defaults {
+                format!(r#"Default variant (`"{}"`)."#, variant.wire)
             } else {
-                format!(r#"`"{wire}"` variant."#)
+                format!(r#"`"{}"` variant."#, variant.wire)
             };
-            let var_docs = doc_attr_tokens(&branch.docs, &fallback_doc, self.config);
-            let default_attr = if branch.is_default && self.config.emit_defaults {
+            let var_docs = doc_attr_tokens(&variant.branch.docs, &fallback_doc, self.config);
+            let default_attr = if variant.branch.is_default && self.config.emit_defaults {
                 quote! { #[default] }
             } else {
                 quote! {}
             };
-            let serde_attrs = variant_serde_attrs(&wire, &unique_name, case_style, &aliases);
+            let serde_attrs = variant_serde_attrs(
+                &variant.wire,
+                &variant.ident_name,
+                case_style,
+                &variant.aliases,
+            );
+            let var_ident = variant.var_ident;
             variant_tokens.push(quote! {
                 #var_docs
                 #default_attr
@@ -195,11 +250,14 @@ impl ModuleEmitter<'_> {
         disj: &DisjunctionShape,
         type_name: &str,
         def_attr: &RustAttr,
+        rule_notes: &[String],
     ) -> Result<(), EmitError> {
         let ident = make_type_ident(type_name, &def.cue_path, def.span.as_ref())?;
         let vis = vis_tokens(self.effective_vis(def_attr));
+        let mut docs_lines = def.docs.clone();
+        docs_lines.extend(rule_notes.iter().cloned());
         let docs = doc_attr_tokens(
-            &def.docs,
+            &docs_lines,
             &format!("Generated `{}` tagged union.", def.cue_path),
             self.config,
         );
@@ -220,53 +278,22 @@ impl ModuleEmitter<'_> {
         let Some((branch_specs, all_closed)) =
             collect_tagged_branches(self.schema, def, disj, def_attr, cue_tag_field)?
         else {
-            return self.emit_untagged_enum(def, disj, type_name, def_attr);
+            return self.emit_untagged_enum(def, disj, type_name, def_attr, rule_notes);
         };
 
         let case_style = if branch_specs
             .iter()
-            .all(|spec| to_kebab_case(&spec.unique_name) == spec.tag_lit)
+            .all(|spec| serde_kebab_case(&raw_ident_name(&spec.var_ident)) == spec.tag_lit)
         {
             CaseStyle::KebabAll
         } else {
             CaseStyle::Mixed
         };
-        let strip_tag = matches!(style, EnumTagStyle::Internal | EnumTagStyle::Adjacent);
+        let strip_tag = matches!(style, EnumTagStyle::Internal | EnumTagStyle::Adjacent)
+            .then_some(cue_tag_field);
         let mut variant_tokens = Vec::with_capacity(branch_specs.len());
         for spec in branch_specs {
-            let fields_tokens = self.emit_variant_fields(
-                spec.branch_def,
-                spec.shape,
-                &format!("{type_name}{}", spec.unique_name),
-                strip_tag.then_some(cue_tag_field),
-            )?;
-            let var_docs = doc_attr_tokens(
-                if spec.branch.docs.is_empty() {
-                    &spec.branch_def.docs
-                } else {
-                    &spec.branch.docs
-                },
-                &format!(r#"`"{}"` variant."#, spec.tag_lit),
-                self.config,
-            );
-            let serde_attrs =
-                variant_serde_attrs(&spec.tag_lit, &spec.unique_name, case_style, &spec.aliases);
-            let var_ident = spec.var_ident;
-            if fields_tokens.is_empty() {
-                variant_tokens.push(quote! {
-                    #var_docs
-                    #serde_attrs
-                    #var_ident {}
-                });
-            } else {
-                variant_tokens.push(quote! {
-                    #var_docs
-                    #serde_attrs
-                    #var_ident {
-                        #(#fields_tokens,)*
-                    }
-                });
-            }
+            variant_tokens.push(self.emit_tagged_variant(type_name, spec, strip_tag, case_style)?);
         }
 
         let derives = self.enum_derives(
@@ -296,17 +323,68 @@ impl ModuleEmitter<'_> {
         Ok(())
     }
 
+    fn emit_tagged_variant(
+        &mut self,
+        type_name: &str,
+        spec: TaggedBranch<'_>,
+        strip_tag: Option<&str>,
+        case_style: CaseStyle,
+    ) -> Result<TokenStream, EmitError> {
+        if matches!(spec.shape.openness, StructOpenness::Open)
+            && matches!(self.config.open_structs, OpenStructs::Error)
+        {
+            return Err(EmitError::open_struct_rejected(spec.branch_def));
+        }
+        let fields_tokens = self.emit_variant_fields(
+            spec.branch_def,
+            spec.shape,
+            &format!("{type_name}{}", spec.unique_name),
+            strip_tag,
+        )?;
+        let var_docs = doc_attr_tokens(
+            if spec.branch.docs.is_empty() {
+                &spec.branch_def.docs
+            } else {
+                &spec.branch.docs
+            },
+            &format!(r#"`"{}"` variant."#, spec.tag_lit),
+            self.config,
+        );
+        let ident_name = raw_ident_name(&spec.var_ident);
+        let serde_attrs =
+            variant_serde_attrs(&spec.tag_lit, &ident_name, case_style, &spec.aliases);
+        let var_ident = spec.var_ident;
+        if fields_tokens.is_empty() {
+            Ok(quote! {
+                #var_docs
+                #serde_attrs
+                #var_ident {}
+            })
+        } else {
+            Ok(quote! {
+                #var_docs
+                #serde_attrs
+                #var_ident {
+                    #(#fields_tokens,)*
+                }
+            })
+        }
+    }
+
     fn emit_untagged_enum(
         &mut self,
         def: &Definition,
         disj: &DisjunctionShape,
         type_name: &str,
         def_attr: &RustAttr,
+        rule_notes: &[String],
     ) -> Result<(), EmitError> {
         let ident = make_type_ident(type_name, &def.cue_path, def.span.as_ref())?;
         let vis = vis_tokens(self.effective_vis(def_attr));
+        let mut docs_lines = def.docs.clone();
+        docs_lines.extend(rule_notes.iter().cloned());
         let docs = doc_attr_tokens(
-            &def.docs,
+            &docs_lines,
             &format!("Generated `{}` untagged union.", def.cue_path),
             self.config,
         );
@@ -318,13 +396,15 @@ impl ModuleEmitter<'_> {
             let branch_attr = parse_rust_attributes(AttrScope::Field, &branch.attributes)?;
             let fallback_stem = self.untagged_variant_stem(&branch.schema_id, idx);
             let base_name = branch_attr.name.unwrap_or(fallback_stem);
-            let unique_name = unique_variant_name(&base_name, &mut used_names);
+            let unique_name = allocate_unique_name(&base_name, &mut used_names);
             let var_ident = make_type_ident(&unique_name, &def.cue_path, def.span.as_ref())?;
             let ty_hint = format!("{type_name}{unique_name}");
-            let mut inner_ty = self.resolve_type_expr(&def.id, &branch.schema_id, &ty_hint)?;
+            let mut var_doc_lines = branch.docs.clone();
+            let mut inner_ty =
+                self.resolve_type_expr(&def.id, &branch.schema_id, &ty_hint, &mut var_doc_lines)?;
             inner_ty = self.wrap_cyclic_expr(&def.id, &branch.schema_id, inner_ty, None);
             let var_docs = doc_attr_tokens(
-                &branch.docs,
+                &var_doc_lines,
                 &format!("`{unique_name}` branch."),
                 self.config,
             );
@@ -417,7 +497,7 @@ fn collect_tagged_branches<'a>(
             .name
             .clone()
             .unwrap_or_else(|| to_pascal_case(&tag_lit));
-        let unique_name = unique_variant_name(&base_name, &mut used_names);
+        let unique_name = allocate_unique_name(&base_name, &mut used_names);
         let var_ident = make_type_ident(&unique_name, &def.cue_path, def.span.as_ref())?;
         let aliases = collect_variant_aliases(def_attr, &branch_attr, &tag_lit, &unique_name);
         specs.push(TaggedBranch {
@@ -457,20 +537,6 @@ const fn scalar_variant_stem(scalar: Scalar) -> &'static str {
         Scalar::Uint => "Uint",
         Scalar::Float => "Float",
         Scalar::Number => "Number",
-    }
-}
-
-pub(crate) fn unique_variant_name(base: &str, used: &mut BTreeSet<String>) -> String {
-    if used.insert(base.to_owned()) {
-        return base.to_owned();
-    }
-    let mut suffix = 2usize;
-    loop {
-        let candidate = format!("{base}{suffix}");
-        if used.insert(candidate.clone()) {
-            return candidate;
-        }
-        suffix += 1;
     }
 }
 

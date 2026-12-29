@@ -2,24 +2,42 @@
 
 use std::collections::BTreeSet;
 
-use kyu_config::RustAttr;
+use kyu_config::{AttrScope, RustAttr, parse_rust_attributes};
+use kyu_ir::{Definition, DisjunctionBranch, DisjunctionShape, Literal};
 #[cfg(feature = "serde")]
-use kyu_ir::DisjunctionBranch;
-use kyu_ir::{Definition, DisjunctionShape, Literal};
-use proc_macro2::TokenStream;
-#[cfg(feature = "serde")]
-use proc_macro2::{Ident, Literal as ProcLiteral};
+use proc_macro2::Literal as ProcLiteral;
+use proc_macro2::{Ident, TokenStream};
 use quote::quote;
 
 #[cfg(feature = "serde")]
 use crate::rust_syntax::UsedImport;
 use crate::{
     EmitError,
-    disjunction::unique_variant_name,
     emitter::{EnumDefault, EnumDeriveMode, ModuleEmitter},
-    naming::{make_type_ident, to_pascal_case},
+    naming::{allocate_unique_name, make_type_ident, to_pascal_case},
     rust_syntax::{deprecated_attr_tokens, doc_attr_tokens, vis_tokens},
 };
+
+/// Resolves every branch of a literal enum to its final `(branch, literal,
+/// ident)`.
+pub(crate) fn resolve_literal_enum_variants<'a>(
+    def: &Definition,
+    disj: &'a DisjunctionShape,
+) -> Result<Vec<(&'a DisjunctionBranch, Literal, Ident)>, EmitError> {
+    let mut used_names = BTreeSet::new();
+    let mut entries = Vec::with_capacity(disj.branches.len());
+    for (idx, branch) in disj.branches.iter().enumerate() {
+        let lit = branch.literal.clone().unwrap_or(Literal::Null);
+        let branch_attr = parse_rust_attributes(AttrScope::Field, &branch.attributes)?;
+        let stem = branch_attr
+            .name
+            .unwrap_or_else(|| literal_variant_stem(&lit, idx));
+        let unique_name = allocate_unique_name(&stem, &mut used_names);
+        let var_ident = make_type_ident(&unique_name, &def.cue_path, def.span.as_ref())?;
+        entries.push((branch, lit, var_ident));
+    }
+    Ok(entries)
+}
 
 impl ModuleEmitter<'_> {
     pub(crate) fn emit_literal_enum(
@@ -28,11 +46,14 @@ impl ModuleEmitter<'_> {
         disj: &DisjunctionShape,
         type_name: &str,
         def_attr: &RustAttr,
+        rule_notes: &[String],
     ) -> Result<(), EmitError> {
         let ident = make_type_ident(type_name, &def.cue_path, def.span.as_ref())?;
         let vis = vis_tokens(self.effective_vis(def_attr));
+        let mut docs_lines = def.docs.clone();
+        docs_lines.extend(rule_notes.iter().cloned());
         let docs = doc_attr_tokens(
-            &def.docs,
+            &docs_lines,
             &format!("Generated `{}` literal enum.", def.cue_path),
             self.config,
         );
@@ -50,16 +71,7 @@ impl ModuleEmitter<'_> {
             default_derive,
         )?;
         let non_exhaustive = self.non_exhaustive_attr(def_attr);
-
-        let mut used_names = BTreeSet::new();
-        let mut entries = Vec::with_capacity(disj.branches.len());
-        for (idx, branch) in disj.branches.iter().enumerate() {
-            let lit = branch.literal.clone().unwrap_or(Literal::Null);
-            let stem = literal_variant_stem(&lit, idx);
-            let unique_name = unique_variant_name(&stem, &mut used_names);
-            let var_ident = make_type_ident(&unique_name, &def.cue_path, def.span.as_ref())?;
-            entries.push((branch, lit, var_ident));
-        }
+        let entries = resolve_literal_enum_variants(def, disj)?;
 
         let variant_tokens: Vec<TokenStream> = entries
             .iter()
@@ -90,25 +102,24 @@ impl ModuleEmitter<'_> {
         });
 
         #[cfg(feature = "serde")]
-        self.emit_literal_enum_serde(&ident, type_name, &entries);
+        self.emit_literal_enum_serde(def, &ident, type_name, &entries)?;
         Ok(())
     }
 
     #[cfg(feature = "serde")]
     fn emit_literal_enum_serde(
         &mut self,
+        def: &Definition,
         ident: &Ident,
         type_name: &str,
         entries: &[(&DisjunctionBranch, Literal, Ident)],
-    ) {
+    ) -> Result<(), EmitError> {
         self.imports.insert(UsedImport::Serde);
-        let ser_arms: Vec<TokenStream> = entries
-            .iter()
-            .map(|(_, lit, var_ident)| {
-                let call = serialize_literal_tokens(lit);
-                quote! { Self::#var_ident => #call }
-            })
-            .collect();
+        let mut ser_arms = Vec::with_capacity(entries.len());
+        for (_, lit, var_ident) in entries {
+            let call = serialize_literal_tokens(def, lit)?;
+            ser_arms.push(quote! { Self::#var_ident => #call });
+        }
         self.declarations.push(quote! {
             impl Serialize for #ident {
                 fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
@@ -147,17 +158,15 @@ impl ModuleEmitter<'_> {
             }
         } else {
             self.imports.insert(UsedImport::JsonDynamic);
-            let checks: Vec<TokenStream> = entries
-                .iter()
-                .map(|(_, lit, var_ident)| {
-                    let cond = json_value_match_expr(lit);
-                    quote! {
-                        if #cond {
-                            return Ok(Self::#var_ident);
-                        }
+            let mut checks = Vec::with_capacity(entries.len());
+            for (_, lit, var_ident) in entries {
+                let cond = json_value_match_expr(def, lit)?;
+                checks.push(quote! {
+                    if #cond {
+                        return Ok(Self::#var_ident);
                     }
-                })
-                .collect();
+                });
+            }
             let err_fmt = format!("unexpected `{type_name}` literal: {{value}}");
             quote! {
                 let value = JsonValue::deserialize(deserializer)?;
@@ -175,6 +184,7 @@ impl ModuleEmitter<'_> {
                 }
             }
         });
+        Ok(())
     }
 }
 
@@ -205,11 +215,11 @@ fn literal_summary(literal: &Literal) -> String {
 }
 
 #[cfg(feature = "serde")]
-fn serialize_literal_tokens(literal: &Literal) -> TokenStream {
+fn serialize_literal_tokens(def: &Definition, literal: &Literal) -> Result<TokenStream, EmitError> {
     match literal {
-        Literal::Null => quote! { serializer.serialize_unit() },
-        Literal::Bool { flag } => quote! { serializer.serialize_bool(#flag) },
-        Literal::Int { number } => i64::try_from(*number).map_or_else(
+        Literal::Null => Ok(quote! { serializer.serialize_unit() }),
+        Literal::Bool { flag } => Ok(quote! { serializer.serialize_bool(#flag) }),
+        Literal::Int { number } => Ok(i64::try_from(*number).map_or_else(
             |_| {
                 let lit = ProcLiteral::i128_unsuffixed(*number);
                 quote! { serializer.serialize_i128(#lit) }
@@ -218,8 +228,8 @@ fn serialize_literal_tokens(literal: &Literal) -> TokenStream {
                 let lit = ProcLiteral::i64_unsuffixed(val);
                 quote! { serializer.serialize_i64(#lit) }
             },
-        ),
-        Literal::Uint { number } => u64::try_from(*number).map_or_else(
+        )),
+        Literal::Uint { number } => Ok(u64::try_from(*number).map_or_else(
             |_| {
                 let lit = ProcLiteral::u128_unsuffixed(*number);
                 quote! { serializer.serialize_u128(#lit) }
@@ -228,38 +238,52 @@ fn serialize_literal_tokens(literal: &Literal) -> TokenStream {
                 let lit = ProcLiteral::u64_unsuffixed(val);
                 quote! { serializer.serialize_u64(#lit) }
             },
-        ),
+        )),
         Literal::Float { decimal } => {
-            let val = decimal.parse::<f64>().unwrap_or(0.0);
+            let val = parse_finite_f64(def, decimal)?;
             let lit = ProcLiteral::f64_unsuffixed(val);
-            quote! { serializer.serialize_f64(#lit) }
+            Ok(quote! { serializer.serialize_f64(#lit) })
         }
-        Literal::String { text } => quote! { serializer.serialize_str(#text) },
-        Literal::Bytes { bytes } => quote! { serializer.serialize_bytes(&[#(#bytes),*]) },
+        Literal::String { text } => Ok(quote! { serializer.serialize_str(#text) }),
+        Literal::Bytes { bytes } => Ok(quote! { serializer.serialize_bytes(&[#(#bytes),*]) }),
     }
 }
 
 #[cfg(feature = "serde")]
-fn json_value_match_expr(literal: &Literal) -> TokenStream {
+fn json_value_match_expr(def: &Definition, literal: &Literal) -> Result<TokenStream, EmitError> {
     match literal {
-        Literal::Null => quote! { value.is_null() },
-        Literal::Bool { flag } => quote! { value.as_bool() == Some(#flag) },
-        Literal::Int { number } => {
-            let val = i64::try_from(*number).unwrap_or(0);
-            let lit = ProcLiteral::i64_unsuffixed(val);
-            quote! { value.as_i64() == Some(#lit) }
-        }
-        Literal::Uint { number } => {
-            let val = u64::try_from(*number).unwrap_or(0);
-            let lit = ProcLiteral::u64_unsuffixed(val);
-            quote! { value.as_u64() == Some(#lit) }
-        }
+        Literal::Null => Ok(quote! { value.is_null() }),
+        Literal::Bool { flag } => Ok(quote! { value.as_bool() == Some(#flag) }),
+        Literal::Int { number } => match (i64::try_from(*number), u64::try_from(*number)) {
+            (Ok(val), _) => {
+                let lit = ProcLiteral::i64_unsuffixed(val);
+                Ok(quote! { value.as_i64() == Some(#lit) })
+            }
+            (Err(_), Ok(val)) => {
+                let lit = ProcLiteral::u64_unsuffixed(val);
+                Ok(quote! { value.as_u64() == Some(#lit) })
+            }
+            (Err(_), Err(_)) => Err(EmitError::unsupported_literal(
+                def,
+                format!("integer literal `{number}` exceeds JSON 64-bit range"),
+            )),
+        },
+        Literal::Uint { number } => match u64::try_from(*number) {
+            Ok(val) => {
+                let lit = ProcLiteral::u64_unsuffixed(val);
+                Ok(quote! { value.as_u64() == Some(#lit) })
+            }
+            Err(err) => Err(EmitError::unsupported_literal(
+                def,
+                format!("unsigned literal `{number}` exceeds JSON 64-bit range: {err}"),
+            )),
+        },
         Literal::Float { decimal } => {
-            let val = decimal.parse::<f64>().unwrap_or(0.0);
+            let val = parse_finite_f64(def, decimal)?;
             let lit = ProcLiteral::f64_unsuffixed(val);
-            quote! { value.as_f64() == Some(#lit) }
+            Ok(quote! { value.as_f64() == Some(#lit) })
         }
-        Literal::String { text } => quote! { value.as_str() == Some(#text) },
+        Literal::String { text } => Ok(quote! { value.as_str() == Some(#text) }),
         Literal::Bytes { bytes } => {
             let elems: Vec<TokenStream> = bytes
                 .iter()
@@ -269,12 +293,26 @@ fn json_value_match_expr(literal: &Literal) -> TokenStream {
                 })
                 .collect();
             let len = bytes.len();
-            quote! {
+            Ok(quote! {
                 value.as_array().is_some_and(|arr| {
                     arr.len() == #len
                         && arr.iter().map(|v| v.as_u64()).eq([#(#elems),*])
                 })
-            }
+            })
         }
     }
+}
+
+#[cfg(feature = "serde")]
+fn parse_finite_f64(def: &Definition, decimal: &str) -> Result<f64, EmitError> {
+    decimal
+        .parse::<f64>()
+        .ok()
+        .filter(|val| val.is_finite())
+        .ok_or_else(|| {
+            EmitError::unsupported_literal(
+                def,
+                format!("float literal `{decimal}` is not representable as a finite `f64`"),
+            )
+        })
 }

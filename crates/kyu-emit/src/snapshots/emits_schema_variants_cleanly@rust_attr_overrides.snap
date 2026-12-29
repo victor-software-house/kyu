@@ -28,7 +28,7 @@ pub enum Event {
 }
 /// Generated `demo.#Cfg` struct.
 #[deprecated(note = "use #CfgV2")]
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Cfg {
     /// `endpoint` field.
     #[serde(rename = "endpoint")]

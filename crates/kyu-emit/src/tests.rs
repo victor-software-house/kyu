@@ -7,7 +7,7 @@ use kyu_config::{
     BytesRepr, ClosedStructs, IntDefault, ListRepr, NullableOptional, OpenStructs, RecursiveMode,
     StringRepr, UnsupportedRule, Visibility,
 };
-use kyu_ir::{ConstraintRule, Definition, SchemaId, Shape};
+use kyu_ir::{ConstraintRule, Definition, RawAttribute, SchemaId, Shape};
 use kyu_pure::PureExtractor;
 use rstest::{Context, rstest};
 
@@ -305,4 +305,93 @@ fn emit_errors_expose_stable_codes_and_optional_spans(
     };
     assert_eq!(err.code(), expected_code);
     assert_eq!(err.span().is_some(), has_span);
+}
+
+#[rstest]
+fn emits_review_edge_cases_cleanly() {
+    let src = read_fixture("edge_cases", "edge_cases.cue");
+    let mut schema = extract_pure(&src);
+    if let Some(def) = schema.definitions.get_mut(&SchemaId::new("edge.#Code"))
+        && let Shape::Disjunction(disj) = &mut def.shape
+        && let Some(branch) = disj.branches.get_mut(1)
+    {
+        branch.attributes.push(RawAttribute {
+            name: String::from("rust"),
+            body: String::from(r#"name = "NotFound""#),
+            span: None,
+        });
+    }
+    if let Some(def) = schema.definitions.get_mut(&SchemaId::new("edge.#Proto"))
+        && let Shape::Disjunction(disj) = &mut def.shape
+        && let Some(branch) = disj.branches.get_mut(1)
+    {
+        branch.attributes.push(RawAttribute {
+            name: String::from("rust"),
+            body: String::from(r#"name = "HTTP""#),
+            span: None,
+        });
+    }
+    let emitted = emit_schema(&schema, &Config::default()).expect("edge cases should emit");
+    assert_snapshot!("review_edge_cases", emitted.source);
+}
+
+#[rstest]
+fn emits_cross_module_imports_and_unique_def_files() {
+    let src = indoc! {"
+        package split
+        #Alpha: { beta: #Beta }
+        #Beta: { id: int }
+        #FooBar: { a: int }
+        #foo_bar: { b: int }
+    "};
+    let schema = extract_pure(src);
+    let files = emit_files(
+        &schema,
+        &Config::default().with_layout(Layout::ModulePerDef),
+    )
+    .expect("module-per-def should succeed");
+    assert_snapshot!("split_alpha_rs", files.get("alpha.rs").expect("alpha.rs"));
+    assert_snapshot!("split_mod_rs", files.get("mod.rs").expect("mod.rs"));
+    assert!(files.contains_key("foo_bar.rs"));
+    assert!(files.contains_key("foo_bar2.rs"));
+}
+
+#[rstest]
+#[case::non_finite_float("#A: { x: *1e400 | float }", "kyu.emit.unsupported_literal")]
+#[case::overflow_int_literal_enum(
+    r#"#Big: 170141183460469231731687303715884105727 | "ok""#,
+    "kyu.emit.unsupported_literal"
+)]
+#[case::override_with_cue_default(
+    r#"#A: { x: *"a" | string @rust(type = "Box<String>") }"#,
+    "kyu.emit.invalid_override"
+)]
+fn rejects_unrepresentable_literals_and_conflicting_defaults(
+    #[case] src: &str,
+    #[case] expected_code: &str,
+) {
+    let schema = extract_pure(src);
+    let err = emit(&schema, &Config::default()).expect_err("schema must fail emission");
+    assert_eq!(err.code(), expected_code);
+}
+
+#[rstest]
+fn applies_unsupported_rule_policy_to_inlined_shapes_and_disjunctions() {
+    let mut schema = extract_pure("#Host: { cfg: string }");
+    if let Some(def) = schema.definitions.get_mut(&SchemaId::new("#Host.cfg")) {
+        def.rules.push(ConstraintRule::MinFields { count: 1 });
+    }
+    let err = emit(
+        &schema,
+        &Config::default().with_unsupported_rule(UnsupportedRule::Error),
+    )
+    .expect_err("inlined unmapped rule must fail under error mode");
+    assert_eq!(err.code(), "kyu.emit.unsupported_rule");
+
+    let commented = emit(
+        &schema,
+        &Config::default().with_unsupported_rule(UnsupportedRule::Comment),
+    )
+    .expect("comment mode must succeed");
+    assert_snapshot!("inlined_rule_comment", commented.modules[0].source);
 }

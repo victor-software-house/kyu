@@ -2,7 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kyu_config::{BytesRepr, Config, IntDefault, ListRepr, OpenStructs, StringRepr, Visibility};
+use kyu_config::{
+    AttrScope, BytesRepr, Config, IntDefault, ListRepr, OpenStructs, StringRepr, Visibility,
+    parse_rust_attributes,
+};
 use kyu_ir::{
     BoundEdge, DisjunctionForm, IntBound, Literal, NumericBounds, Scalar, Schema, SchemaId, Shape,
     SourceSpan, StructOpenness,
@@ -205,6 +208,16 @@ fn struct_caps(
         acc.hash = false;
     }
     for field in &st.fields {
+        if let Ok(field_attr) = parse_rust_attributes(AttrScope::Field, &field.attributes) {
+            if field_attr.skip {
+                continue;
+            }
+            if field_attr.type_override.is_some() {
+                acc.eq = false;
+                acc.hash = false;
+                continue;
+            }
+        }
         let child = caps
             .get(&field.schema_id)
             .copied()

@@ -21,7 +21,15 @@ ir = ["dep:kyu-ir"]
 config = ["dep:kyu-config"]
 pure = ["ir", "dep:kyu-extract", "kyu-extract/pure"]
 emit = ["ir", "config", "dep:kyu-emit"]
-codegen = ["ir", "config", "pure", "emit"]
+codegen = [
+  "ir",
+  "config",
+  "pure",
+  "emit",
+  "kyu-config/yaml",
+  "kyu-config/json",
+  "kyu-config/cue",
+]
 go = ["ir", "dep:kyu-extract", "kyu-extract/go"]
 vet = ["go", "kyu-extract/vet"]
 bok = ["emit", "kyu-emit/bok"]

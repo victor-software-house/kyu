@@ -10,7 +10,7 @@ use quote::quote;
 
 use crate::{
     EmitError, EmittedModule,
-    naming::{module_file_name, module_ident},
+    naming::{allocate_unique_name, make_type_ident, module_file_name, module_ident, module_stem},
     rust_syntax::{UsedImport, vis_tokens},
 };
 
@@ -64,14 +64,17 @@ pub(crate) fn partition_roots(schema: &Schema, layout: Layout) -> Vec<(String, V
             if schema.roots.is_empty() {
                 return vec![(String::from("generated.rs"), Vec::new())];
             }
+            let mut used_stems = BTreeSet::new();
             schema
                 .roots
                 .iter()
                 .map(|root_id| {
-                    let stem = schema
+                    let raw_stem = schema
                         .definition(root_id)
                         .map_or(root_id.as_str(), |def| def.rust_stem.as_str());
-                    (module_file_name(stem), vec![root_id.clone()])
+                    let base = module_stem(raw_stem);
+                    let unique = allocate_unique_name(&base, &mut used_stems);
+                    (format!("{unique}.rs"), vec![root_id.clone()])
                 })
                 .collect()
         }
@@ -82,6 +85,7 @@ pub(crate) fn partition_roots(schema: &Schema, layout: Layout) -> Vec<(String, V
 pub(crate) fn render_module(
     config: &Config,
     imports: &BTreeSet<UsedImport>,
+    cross_imports: &BTreeMap<String, BTreeSet<String>>,
     items: &[TokenStream],
     helpers: &[TokenStream],
 ) -> Result<String, EmitError> {
@@ -97,6 +101,18 @@ pub(crate) fn render_module(
     }
     if imports.contains(&UsedImport::JsonDynamic) {
         use_stmts.push(quote! { use serde_json::Value as JsonValue; });
+    }
+    for (mod_stem, names) in cross_imports {
+        let mod_ident = module_ident(mod_stem)?;
+        let mut type_idents = Vec::with_capacity(names.len());
+        for name in names {
+            type_idents.push(make_type_ident(name, mod_stem, None)?);
+        }
+        if let [single] = type_idents.as_slice() {
+            use_stmts.push(quote! { use super::#mod_ident::#single; });
+        } else if !type_idents.is_empty() {
+            use_stmts.push(quote! { use super::#mod_ident::{#(#type_idents),*}; });
+        }
     }
 
     let tokens = quote! {
