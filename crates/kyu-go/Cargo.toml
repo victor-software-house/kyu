@@ -16,14 +16,17 @@ rustdoc-args = ["--cap-lints", "warn"]
 
 [features]
 default = ["std"]
-std = ["kyu-ir/std"]
+std = ["kyu-ir/std", "kyu-ir/serde"]
 vet = ["std"]
 
 [dependencies]
-kyu-ir = { workspace = true, features = ["std"] }
+kyu-ir = { workspace = true, features = ["std", "serde"] }
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+indoc.workspace = true
 rstest.workspace = true
 
 [lints]

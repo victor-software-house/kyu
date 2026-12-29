@@ -39,6 +39,8 @@ mr-boxington = "packslip:victor-software-house/mr-boxington"
 # MISE_ENV=ci. The stable pin equals rust-toolchain.toml and rust-version.
 [tools]
 "aqua:cue-lang/cue" = "0.18.1"
+"aqua:golangci/golangci-lint" = "2.16.0"
+go = "1.27.5"
 rust = [
   # Pinned stable: build, lint, test.
   { version = "1.101.0", profile = "minimal", components = "clippy", mr_boxington = true },
@@ -49,6 +51,9 @@ mr-boxington = "2.2.1-vsh.1"
 
 # The shared Rust tasks read their toolchains from here and name none.
 [env]
+# The pinned Go is the only Go; a newer go line in go.mod fails instead of
+# downloading another toolchain.
+GOTOOLCHAIN = "local"
 # format runs rustfmt on the nightly, for its unstable options.
 RUSTFMT_TOOLCHAIN = "+nightly-2026-12-25"
 # doc builds on the nightly, as docs.rs does.
@@ -77,6 +82,10 @@ MBX_SAVINGS = "off"
 # specs:budget reads the word budget of each file kind from here.
 OPENSPEC_BUDGETS = "proposal=600 design=2500 tasks=1500 note=60 spec=1200 research=2500"
 
+[tasks."go:verify"]
+description = "Every offline Go check for crates/kyu-go/extractor"
+depends = ["go:format", "go:lint", "go:tidy", "go:test"]
+
 # The one gate, composed from the pieces this repository keeps. deny:advisories
 # and semver need the network, so they run as their own CI steps.
 [tasks.verify]
@@ -85,6 +94,7 @@ depends = [
   "check:toolchain",
   "codegen:check",
   "check:schemas",
+  "go:verify",
   "format",
   "lint",
   "check:features",

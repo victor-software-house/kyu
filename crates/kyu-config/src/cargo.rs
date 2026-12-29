@@ -10,7 +10,10 @@ use toml::Value as TomlValue;
 
 use crate::{
     ConfigError, ConfigLayer,
-    discover::{find_standalone_file, load_layer_chain, push_unique, resolve_relative_config_path},
+    discover::{
+        CueConfigEvaluator, find_standalone_file, load_layer_chain, push_unique,
+        resolve_relative_config_path,
+    },
     layer::check_known_keys,
 };
 
@@ -29,6 +32,7 @@ enum StandaloneFallback {
 pub(crate) fn collect_in_code_layers(
     dir: &Path,
     explicit_config: Option<&Path>,
+    cue_eval: Option<&dyn CueConfigEvaluator>,
     layers: &mut Vec<ConfigLayer>,
     watched_paths: &mut Vec<PathBuf>,
     visited: &mut BTreeSet<PathBuf>,
@@ -47,6 +51,7 @@ pub(crate) fn collect_in_code_layers(
             ws_path,
             MetadataSection::Workspace,
             discover_fallback,
+            cue_eval,
             layers,
             watched_paths,
             visited,
@@ -63,6 +68,7 @@ pub(crate) fn collect_in_code_layers(
             pkg_path,
             MetadataSection::Package,
             fallback,
+            cue_eval,
             layers,
             watched_paths,
             visited,
@@ -70,12 +76,12 @@ pub(crate) fn collect_in_code_layers(
     } else if explicit_config.is_none()
         && let Some(found) = find_standalone_file(dir)?
     {
-        load_layer_chain(&found, layers, watched_paths, visited)?;
+        load_layer_chain(&found, cue_eval, layers, watched_paths, visited)?;
     }
 
     if let Some(path) = explicit_config {
         let resolved = dir.join(path);
-        load_layer_chain(&resolved, layers, watched_paths, visited)?;
+        load_layer_chain(&resolved, cue_eval, layers, watched_paths, visited)?;
     }
     Ok(())
 }
@@ -118,8 +124,13 @@ fn normalized_rel_path(rel: &Path) -> Option<String> {
     Some(parts.join("/"))
 }
 
-fn workspace_owns_member(workspace: &toml::Table, rel_member: &str) -> bool {
+pub(crate) fn workspace_owns_member(workspace: &toml::Table, rel_member: &str) -> bool {
     let rel_path = Path::new(rel_member);
+    let members = table_string_array(workspace, "members");
+    let explicit_literal_member = members.iter().any(|entry| {
+        !entry.contains(['*', '?'])
+            && entry.trim_start_matches("./").trim_matches('/') == rel_member
+    });
     let excluded = table_string_array(workspace, "exclude")
         .iter()
         .any(|entry| {
@@ -127,10 +138,9 @@ fn workspace_owns_member(workspace: &toml::Table, rel_member: &str) -> bool {
             (!trimmed.is_empty() && rel_path.starts_with(trimmed))
                 || path_glob_matches(entry, rel_member)
         });
-    if excluded {
+    if excluded && !explicit_literal_member {
         return false;
     }
-    let members = table_string_array(workspace, "members");
     members.is_empty() || members.iter().any(|pat| path_glob_matches(pat, rel_member))
 }
 
@@ -234,6 +244,7 @@ fn load_cargo_metadata_layers(
     manifest_path: &Path,
     section: MetadataSection,
     fallback: StandaloneFallback,
+    cue_eval: Option<&dyn CueConfigEvaluator>,
     layers: &mut Vec<ConfigLayer>,
     watched_paths: &mut Vec<PathBuf>,
     visited: &mut BTreeSet<PathBuf>,
@@ -271,11 +282,11 @@ fn load_cargo_metadata_layers(
         .and_then(|layer| layer.base_file.as_deref())
     {
         let cfg_path = resolve_relative_config_path(base_dir, rel_cfg)?;
-        load_layer_chain(&cfg_path, layers, watched_paths, visited)?;
+        load_layer_chain(&cfg_path, cue_eval, layers, watched_paths, visited)?;
     } else if matches!(fallback, StandaloneFallback::Discover)
         && let Some(found) = find_standalone_file(base_dir)?
     {
-        load_layer_chain(&found, layers, watched_paths, visited)?;
+        load_layer_chain(&found, cue_eval, layers, watched_paths, visited)?;
     }
 
     if let Some(layer) = inline_layer {

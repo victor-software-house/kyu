@@ -34,8 +34,8 @@ pub use attr::{
     parse_rust_attributes,
 };
 pub use discover::{
-    CallerScope, DiscoveredConfig, EnvPolicy, discover, load_layer_file,
-    resolve_relative_config_path,
+    CallerScope, CueConfigEvaluator, DiscoveredConfig, EnvPolicy, discover, discover_with_cue,
+    load_layer_file, load_layer_file_with_cue, resolve_relative_config_path,
 };
 pub use error::ConfigError;
 pub use knobs::{

@@ -1,7 +1,8 @@
-//! Pure-Rust `CUE` frontend for `kyu`.
+//! Pure-Rust declarative `CUE` frontend for `kyu`.
 //!
-//! `kyu-pure` parses `CUE` files in pure Rust with no Go toolchain, no foreign
-//! calls, and no `unsafe` code in first-party crates.
+//! `kyu-pure` parses and extracts declarative `CUE` schemas in pure Rust with
+//! no Go toolchain, no foreign calls, and no `unsafe` code in first-party
+//! crates.
 //!
 //! ## Cargo features
 //!
@@ -9,13 +10,22 @@
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+mod concrete;
+mod eval;
+mod literal;
+mod span;
+mod unify;
+
 use std::time::{Duration, Instant};
 
+pub use concrete::eval_concrete_json;
+use eval::PureLowerer;
 use kyu_ir::{ByteRange, DiagnosticEntry, DiagnosticSeverity, ExtractLimits, Schema, SourceSpan};
-use rscue_core::{Diagnostic, FileId, Severity, Span, VecDiagnosticSink};
+use rscue_core::{Diagnostic, FileId, Severity, VecDiagnosticSink};
+use span::LineIndex;
 use thiserror::Error;
 
-/// Failure while parsing a `CUE` schema in pure Rust.
+/// Failure while parsing or extracting a `CUE` schema in pure Rust.
 #[derive(Debug, Error)]
 pub enum PureExtractError {
     /// Syntax error from the pure-Rust `CUE` parser.
@@ -25,6 +35,8 @@ pub enum PureExtractError {
         file: String,
         /// Primary syntax error message.
         message: String,
+        /// Optional source span where parsing failed.
+        span: Option<SourceSpan>,
     },
     /// Dynamic `CUE` construct not supported by `kyu-pure`.
     #[error("unsupported dynamic `CUE` construct in `{file}`: {detail}; enable the `go` backend")]
@@ -33,6 +45,8 @@ pub enum PureExtractError {
         file: String,
         /// Short note on the skipped construct.
         detail: String,
+        /// Optional source span where the construct appeared.
+        span: Option<SourceSpan>,
     },
     /// Input size went past the cap.
     #[error("`CUE` source in `{file}` ({actual} bytes) exceeded limit ({limit} bytes)")]
@@ -62,8 +76,13 @@ impl PureExtractError {
             Self::Parse {
                 file: _,
                 message: _,
+                span: _,
             } => "kyu.pure.parse_error",
-            Self::UnsupportedDynamic { file: _, detail: _ } => "kyu.pure.unsupported_dynamic",
+            Self::UnsupportedDynamic {
+                file: _,
+                detail: _,
+                span: _,
+            } => "kyu.pure.unsupported_dynamic",
             Self::InputTooLarge {
                 file: _,
                 actual: _,
@@ -73,6 +92,32 @@ impl PureExtractError {
                 file: _,
                 deadline: _,
             } => "kyu.extract.timeout",
+        }
+    }
+
+    /// Returns the source span associated with this error, if any.
+    #[must_use]
+    pub const fn span(&self) -> Option<&SourceSpan> {
+        match self {
+            Self::Parse {
+                file: _,
+                message: _,
+                span,
+            }
+            | Self::UnsupportedDynamic {
+                file: _,
+                detail: _,
+                span,
+            } => span.as_ref(),
+            Self::InputTooLarge {
+                file: _,
+                actual: _,
+                limit: _,
+            }
+            | Self::Timeout {
+                file: _,
+                deadline: _,
+            } => None,
         }
     }
 }
@@ -103,22 +148,23 @@ impl PureExtractor {
         self.limits
     }
 
-    /// Parses `CUE` source text into a [`Schema`].
+    /// Parses and extracts declarative `CUE` source text into a [`Schema`].
     ///
     /// # Errors
     ///
-    /// Fails on timeout, oversize input, or `CUE` syntax errors.
+    /// Fails on timeout, oversize input, `CUE` syntax errors, or dynamic
+    /// constructs that need `kyu-go`.
     pub fn extract_source(&self, file: &str, source: &str) -> Result<Schema, PureExtractError> {
         let started = Instant::now();
         self.check_deadline(file, started)?;
         self.check_input_size(file, source.len())?;
 
         let mut sink = VecDiagnosticSink::new();
-        let (_parsed, _arena) = rscue_parser::parse_file(FileId::new(0), source, &mut sink);
+        let (parsed, arena) = rscue_parser::parse_file(FileId::new(0), source, &mut sink);
         self.check_deadline(file, started)?;
 
-        let mut schema = Schema::empty("pure");
         let non_errors = collect_diagnostics(file, source, sink.into_diagnostics())?;
+        let mut schema = PureLowerer::lower_file(file, source, &parsed, &arena)?;
         schema.diagnostics.extend(non_errors);
 
         if source.trim().is_empty() {
@@ -156,11 +202,12 @@ impl PureExtractor {
     }
 }
 
-fn collect_diagnostics(
+pub(crate) fn collect_diagnostics(
     file: &str,
     source: &str,
     diagnostics: Vec<Diagnostic>,
 ) -> Result<Vec<DiagnosticEntry>, PureExtractError> {
+    let lines = LineIndex::new(file, source);
     if let Some(first_error) = diagnostics
         .iter()
         .find(|diag| matches!(diag.severity, Severity::Error))
@@ -168,19 +215,18 @@ fn collect_diagnostics(
         return Err(PureExtractError::Parse {
             file: file.to_owned(),
             message: first_error.message.clone(),
+            span: first_error.primary_span().map(|raw| lines.source_span(raw)),
         });
     }
 
     Ok(diagnostics
         .into_iter()
-        .map(|diag| map_non_error_diagnostic(file, source, diag))
+        .map(|diag| map_non_error_diagnostic(&lines, diag))
         .collect())
 }
 
-fn map_non_error_diagnostic(file: &str, source: &str, diag: Diagnostic) -> DiagnosticEntry {
-    let span = diag
-        .primary_span()
-        .map(|raw_span| to_source_span(file, source, raw_span));
+fn map_non_error_diagnostic(lines: &LineIndex<'_>, diag: Diagnostic) -> DiagnosticEntry {
+    let span = diag.primary_span().map(|raw| lines.source_span(raw));
     let severity = match diag.severity {
         Severity::Error => DiagnosticSeverity::Error,
         Severity::Warning => DiagnosticSeverity::Warning,
@@ -197,29 +243,6 @@ fn map_non_error_diagnostic(file: &str, source: &str, diag: Diagnostic) -> Diagn
         message: diag.message,
         span,
         hint,
-    }
-}
-
-fn to_source_span(file: &str, source: &str, span: Span) -> SourceSpan {
-    let start = usize::try_from(span.start)
-        .unwrap_or(usize::MAX)
-        .min(source.len());
-    let end = usize::try_from(span.end)
-        .unwrap_or(usize::MAX)
-        .min(source.len())
-        .max(start);
-    let prefix = source.as_bytes().get(..start).unwrap_or_default();
-    let line = u32::try_from(prefix.split(|&byte| byte == b'\n').count()).unwrap_or(u32::MAX);
-    let col_bytes = prefix
-        .iter()
-        .rposition(|&byte| byte == b'\n')
-        .map_or(prefix.len(), |pos| prefix.len().saturating_sub(pos + 1));
-    let column = u32::try_from(col_bytes)
-        .unwrap_or(u32::MAX)
-        .saturating_add(1);
-    SourceSpan {
-        file: file.to_owned(),
-        range: ByteRange::new(line, column, start, end),
     }
 }
 

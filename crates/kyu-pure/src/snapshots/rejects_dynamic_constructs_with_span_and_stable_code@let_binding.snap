@@ -1,0 +1,5 @@
+---
+source: crates/kyu-pure/src/tests.rs
+expression: err.to_string()
+---
+unsupported dynamic `CUE` construct in `dyn.cue`: `let` binding; enable the `go` backend

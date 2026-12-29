@@ -28,15 +28,18 @@ Never compile Rust on macOS laptops.
   - 2026-12-29 UTC: Implemented lossless `ir_version: 1` `Schema`, `Definition`, `Shape`, `Literal`, `NumericBounds`, `StringRules`, `ListRules`, `ConstraintRule`, and zero-alloc decimal-string `i128`/`u128` codecs; verified golden `IR` snapshot passes `cue vet -c ./schemas -d '#Schema'`.
 - [x] `KYU-003.2` Implement `kyu-config`, `schemas/config.cue`, `codegen/` grammar, CLI standalone discovery (`.config/kyu.*`, `.kyu.*`, `kyu.*`), in-code `Cargo.toml` metadata discovery (`[workspace/package.metadata.kyu]`), `TOML`/`YAML`/`JSON` loading, and `@rust(...)` validation.
   Verify: `mise run codegen:check`, `mise run check:schemas`, ambiguity, caller-split, and cascade tests pass.
-  - 2026-12-29 UTC: Implemented `bok::Partial`-backed `ConfigLayer`, `CallerScope::Cli` vs `CallerScope::InCode` discovery, `KYU_*` env layer, unknown-key typo hints, strict `@rust(...)` validation with spans, `.config/ver.toml` + `release.yml` `push` trigger, and delegated `kyu-cli` config discovery to `kyu-config`.
+  - 2026-12-29 UTC: Added `bok::Partial` config layers, `CallerScope::Cli` and `CallerScope::InCode` lookup, `KYU_*` env vars, typo hints, and `@rust(...)` checks.
+    Added `.config/ver.toml` and merged [PR #3][pr-3] at `67afc4b`.
 
 ## Phase 4: Pure-Rust and Go frontends (`KYU-004`)
 
-- [ ] `KYU-004.1` Implement `kyu-pure` over private `rscue-parser` + `rscue-core` (~16 crates, pure Rust, zero Go) with `File.comments` doc capture, declarative schema extraction, and `kyu.pure.unsupported_dynamic` diagnostics.
+- [x] `KYU-004.1` Implement `kyu-pure` over private `rscue-parser` + `rscue-core` (~16 crates, pure Rust, zero Go) with `File.comments` doc capture, declarative schema extraction, and `kyu.pure.unsupported_dynamic` diagnostics.
   Verify: pure-Rust fixture tests, doc-comment tests, and dynamic-feature error snapshots pass in CI.
-- [ ] `KYU-004.2` Build `crates/kyu-go/extractor/` (latest Go and `cuelang.org/go`) and `kyu-go` source-built `c-archive` (`kyu_extract`, `kyu_vet`, `kyu_free`, macOS links, `DOCS_RS` stubs, no prebuilt fetch).
+  - 2026-12-29 UTC: Built `kyu-pure` (`eval`, `unify`, `literal`, `span`, `concrete`) with leading doc capture, `&` unification, union forms, `.cue` JSON eval, and span-exact snapshots.
+- [x] `KYU-004.2` Build `crates/kyu-go/extractor/` (latest Go and `cuelang.org/go`) and `kyu-go` source-built `c-archive` (`kyu_extract`, `kyu_vet`, `kyu_free`, macOS links, `DOCS_RS` stubs, no prebuilt fetch).
   Wire `kyu-extract` parity and `CUE` config loading.
   Verify: `go test -race -count=1 ./...`, fuzz seeds, `golangci-lint`, panic, deadline, size cap, `DOCS_RS`, and parity tests pass in CI.
+  - 2026-12-29 UTC: Built the Go `c-archive` bridge with `go:verify` green, safe `kyu-go` foreign-function calls, pure and Go parity tests, and `.cue` config loading.
 
 ## Phase 5: Pure-Rust emitter, `kyu::codegen`, and `0.0.0` bootstrap (`KYU-005`)
 
@@ -70,3 +73,4 @@ Never compile Rust on macOS laptops.
 [verctl-repo]: https://github.com/victor-software-house/verctl
 [pr-1]: https://github.com/victor-software-house/kyu/pull/1
 [pr-2]: https://github.com/victor-software-house/kyu/pull/2
+[pr-3]: https://github.com/victor-software-house/kyu/pull/3

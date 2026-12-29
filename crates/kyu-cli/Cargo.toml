@@ -25,6 +25,9 @@ default = [
   "schemars",
   "vet",
   "diagnostics",
+  "cue-config",
+  "yaml-config",
+  "json-config",
 ]
 pure = ["kyu-extract/pure"]
 go = ["kyu-extract/go"]

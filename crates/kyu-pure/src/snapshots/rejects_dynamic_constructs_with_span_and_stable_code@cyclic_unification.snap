@@ -1,0 +1,5 @@
+---
+source: crates/kyu-pure/src/tests.rs
+expression: err.to_string()
+---
+unsupported dynamic `CUE` construct in `dyn.cue`: cyclic unification of `#B`; enable the `go` backend

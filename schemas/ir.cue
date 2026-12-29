@@ -34,12 +34,14 @@ package schemas
 _i128Pattern: "^-?[0-9]{1,39}$"
 _u128Pattern: "^[0-9]{1,39}$"
 
-// Signed 128-bit integer encoded as a JSON int (`i64::MIN..=u64::MAX`) or
-// canonical base-10 string (`i128::MIN..=i128::MAX`).
+// Signed 128-bit integer encoded as a JSON int (`i64::MIN..=u64::MAX`) or a
+// base-10 string of at most 39 digits; the Rust decoder enforces the exact
+// `i128::MIN..=i128::MAX` bounds on string values.
 #WireI128: (int & >=-9223372036854775808 & <=18446744073709551615) | (string & =~_i128Pattern)
 
-// Unsigned 128-bit integer encoded as a JSON int (`0..=u64::MAX`) or canonical
-// base-10 string (`0..=u128::MAX`).
+// Unsigned 128-bit integer encoded as a JSON int (`0..=u64::MAX`) or a base-10
+// string of at most 39 digits; the Rust decoder enforces `0..=u128::MAX` on
+// string values.
 #WireU128: (int & >=0 & <=18446744073709551615) | (string & =~_u128Pattern)
 
 // Signed 128-bit integer bound encoded as a JSON int or canonical base-10 string.

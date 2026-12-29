@@ -12,7 +12,7 @@ use toml::de::Error as TomlError;
 #[derive(Debug, Error)]
 pub enum ConfigError {
     /// Failed to read a config file from disk.
-    #[error("failed to read `{}`: {source}", path.display())]
+    #[error("failed to read `{}`", path.display())]
     ReadFile {
         /// File path that could not be read.
         path: PathBuf,
@@ -75,6 +75,16 @@ pub enum ConfigError {
         /// Path to the `.cue` config file.
         path: PathBuf,
     },
+    /// Failed to evaluate a `CUE` config document.
+    #[cfg(feature = "cue")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "cue")))]
+    #[error("failed to evaluate CUE config `{}`: {detail}", path.display())]
+    ParseCue {
+        /// Path to the `.cue` config file.
+        path: PathBuf,
+        /// Underlying evaluator error detail.
+        detail: String,
+    },
     /// Config file extension is not recognized by `kyu`.
     #[error(
         "unsupported config file format for `{}`: expected `.toml`, `.yaml`, `.yml`, `.json`, or `.cue`",
@@ -87,7 +97,7 @@ pub enum ConfigError {
     /// Failed to decode a `TOML` config document.
     #[cfg(feature = "toml")]
     #[cfg_attr(docsrs, doc(cfg(feature = "toml")))]
-    #[error("failed to parse TOML config: {source}")]
+    #[error("failed to parse TOML config")]
     ParseToml {
         /// Underlying `toml` decode error.
         #[source]
@@ -96,7 +106,7 @@ pub enum ConfigError {
     /// Failed to decode a `YAML` config document.
     #[cfg(feature = "yaml")]
     #[cfg_attr(docsrs, doc(cfg(feature = "yaml")))]
-    #[error("failed to parse YAML config: {source}")]
+    #[error("failed to parse YAML config")]
     ParseYaml {
         /// Underlying `serde_saphyr` decode error.
         #[source]
@@ -105,7 +115,7 @@ pub enum ConfigError {
     /// Failed to decode a `JSON` config document.
     #[cfg(feature = "json")]
     #[cfg_attr(docsrs, doc(cfg(feature = "json")))]
-    #[error("failed to parse JSON config: {source}")]
+    #[error("failed to parse JSON config")]
     ParseJson {
         /// Underlying `serde_json` decode error.
         #[source]
@@ -161,6 +171,8 @@ impl ConfigError {
                 feature: _,
             } => "kyu.config.unsupported_format",
             Self::CueEvaluatorRequired { path: _ } => "kyu.config.cue_evaluator_required",
+            #[cfg(feature = "cue")]
+            Self::ParseCue { path: _, detail: _ } => "kyu.config.parse_cue",
             Self::UnknownFormat { path: _ } => "kyu.config.unknown_format",
             #[cfg(feature = "toml")]
             Self::ParseToml { source: _ } => "kyu.config.parse_toml",
@@ -208,6 +220,8 @@ impl ConfigError {
             }
             | Self::CueEvaluatorRequired { path: _ }
             | Self::UnknownFormat { path: _ } => None,
+            #[cfg(feature = "cue")]
+            Self::ParseCue { path: _, detail: _ } => None,
             #[cfg(feature = "toml")]
             Self::ParseToml { source: _ } => None,
             #[cfg(feature = "yaml")]

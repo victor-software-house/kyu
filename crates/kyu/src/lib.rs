@@ -76,7 +76,7 @@ pub enum Error {
 impl Error {
     /// Returns the stable dot-namespaced diagnostic code for this error.
     #[must_use]
-    pub const fn code(&self) -> &'static str {
+    pub fn code(&self) -> &str {
         match self {
             #[cfg(feature = "config")]
             Self::Config(err) => err.code(),
