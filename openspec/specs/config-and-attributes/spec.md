@@ -12,8 +12,8 @@ Standalone config files SHALL follow `schemas/config.cue`, exported as Draft 202
 
 #### Scenario: Reject unknown config key
 
-- **WHEN** a config file contains an unknown key such as `bogus_flag = true`
-- **THEN** config loading fails with code `kyu.config.unknown_key` and a close-match hint
+- **WHEN** a config file contains a misspelled key such as `presett = "serde"`
+- **THEN** config loading fails with code `kyu.config.unknown_key` and a close-match hint naming `preset`
 
 ### Requirement: Caller-scoped multi-format discovery
 
