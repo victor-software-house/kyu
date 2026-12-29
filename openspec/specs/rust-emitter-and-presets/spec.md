@@ -59,7 +59,7 @@ Excluded `codegen/` crates SHALL use it to generate and drift-check committed `.
 
 ### Requirement: IDE-ready pure-Rust proc-macro
 
-`kyu-macros` SHALL provide `cue_include!` backed exclusively by `kyu-pure` (zero Go, zero foreign function interface (`FFI`)) with error-recovering `proc_macro2::TokenStream` parsing, `CompleteWithBraces`, and `const _: fn()` completion probes.
+`kyu-macros` SHALL provide `cue_include!` backed exclusively by `kyu-pure` (zero Go, zero foreign function interface (`FFI`)) with error-recovering `proc_macro2::TokenStream` parsing, glob-import recovery probes for partial identifiers, and `const _: fn()` completion probes.
 
 #### Scenario: Expand declarative schema inline in IDE
 
