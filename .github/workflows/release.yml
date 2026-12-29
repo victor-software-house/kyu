@@ -1,7 +1,7 @@
 name: Release
 
-# Registers verctl's reusable release workflow on main via workflow_dispatch first.
-# The push trigger and .config/ver.toml land once real crates ship.
+# Runs verctl's reusable release workflow via workflow_dispatch until the
+# one-time local 0.0.0 bootstrap completes; add push on main afterwards.
 on:
   workflow_dispatch:
 

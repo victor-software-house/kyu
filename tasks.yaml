@@ -36,6 +36,8 @@ queue:
       - trybuild tests verify typestate Builder errors and strict attribute scoping
       - Generated bok code passes latest bok grammar and strict Clippy lints
     plan: openspec/changes/architecture-plan/proposal.md
+    notes:
+      - '2026-12-29 06:34, Includes 4 deferred PR #5 Round-3 follow-ups: explicit Shape::Disjunction rejection in newtype and nullable alias defaults, and per-target provenance markers in kyu::codegen stale-file pruning.'
 
   - id: KYU-007
     title: Build kyu CLI, pure-Rust kyu-macros, build-rs, and *_tool.cue
