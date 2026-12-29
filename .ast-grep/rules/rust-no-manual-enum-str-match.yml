@@ -8,6 +8,8 @@ note: >-
   strings duplicate canonical names, aliases, Display, FromStr, and serde logic.
   Replace them with #[derive(bok::EnumStr)] and #[bok(rename_all = ..., serde)].
 ignores:
+  - "generated/schemas/**"
+  - "crates/kyu-config/src/generated.rs"
   - "tests/fixtures/**"
   - "crates/*/tests/fixtures/**"
 utils:

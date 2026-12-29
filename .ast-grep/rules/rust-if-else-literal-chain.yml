@@ -9,6 +9,8 @@ note: >-
   every branch aligned, removes repeated comparisons, and lets the compiler
   build a jump table or binary search.
 ignores:
+  - "generated/schemas/**"
+  - "crates/kyu-config/src/generated.rs"
   - "tests/fixtures/**"
   - "crates/*/tests/fixtures/**"
 utils:

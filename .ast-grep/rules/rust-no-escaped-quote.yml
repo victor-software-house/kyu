@@ -8,6 +8,8 @@ note: >-
   r#"{"key": "value"}"#. Strings that also need backslash escapes such as \n,
   \t, or \u{...} stay double-quoted.
 ignores:
+  - "generated/schemas/**"
+  - "crates/kyu-config/src/generated.rs"
   - "tests/fixtures/**"
   - "crates/*/tests/fixtures/**"
 rule:

@@ -9,6 +9,8 @@ note: >-
   with doc comments, `#[must_use]`, and zero-arg bool toggles. Replace the
   setter ladder with `#[derive(bok::With)]`.
 ignores:
+  - "generated/schemas/**"
+  - "crates/kyu-config/src/generated.rs"
   - "tests/fixtures/**"
   - "crates/*/tests/fixtures/**"
 utils:

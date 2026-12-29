@@ -1,0 +1,32 @@
+[package]
+name = "kyu-pure"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Pure-Rust declarative CUE frontend for kyu"
+keywords = ["cue", "cuelang", "parser", "schema", "codegen"]
+categories = ["development-tools", "parsing"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cap-lints", "warn"]
+
+[features]
+default = ["std"]
+std = ["kyu-ir/std"]
+
+[dependencies]
+kyu-ir = { workspace = true, features = ["std"] }
+rscue-core.workspace = true
+rscue-parser.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+indoc.workspace = true
+rstest.workspace = true
+
+[lints]
+workspace = true

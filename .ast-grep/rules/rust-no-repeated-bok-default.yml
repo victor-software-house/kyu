@@ -8,6 +8,8 @@ note: >-
   for one field type) instead of repeating #[bok(default)] on 4 or more
   fields, and mark individual required fields with #[bok(required)].
 ignores:
+  - "generated/schemas/**"
+  - "crates/kyu-config/src/generated.rs"
   - "tests/fixtures/**"
   - "crates/*/tests/fixtures/**"
 utils:

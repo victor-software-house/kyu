@@ -8,6 +8,8 @@ note: >-
   include_str!, include_bytes!, or include!, concat! may start only with
   env!("OUT_DIR"), or env!("CARGO_MANIFEST_DIR") in test code.
 ignores:
+  - "generated/schemas/**"
+  - "crates/kyu-config/src/generated.rs"
   - "tests/fixtures/**"
   - "crates/*/tests/fixtures/**"
 rule:

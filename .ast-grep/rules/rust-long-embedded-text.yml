@@ -7,6 +7,8 @@ note: >-
   Move embedded scripts, templates, and documents into files under src/assets/
   included from an asset module, or into fixture files under tests/fixtures/.
 ignores:
+  - "generated/schemas/**"
+  - "crates/kyu-config/src/generated.rs"
   - "tests/fixtures/**"
   - "crates/*/tests/fixtures/**"
 rule:

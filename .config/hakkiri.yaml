@@ -20,6 +20,8 @@ ignore:
     reason: Copier writes it.
   - paths:
       - "CHANGELOG.md"
+      - "generated/schemas/**"
+      - "crates/kyu-config/src/generated.rs"
     reason: A tool writes it, and nobody edits it by hand.
   - paths:
       - "tests/fixtures/**"

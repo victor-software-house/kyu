@@ -48,7 +48,8 @@ jobs:
       coverage-min-lines: "80"
       coverage-min-regions: "75"
       coverage-min-diff: "85"
-      timeout-minutes: 8
+      coverage-generated-paths: '["generated/schemas/**", "crates/kyu-config/src/generated.rs"]'
+      timeout-minutes: 12
       build-runner: '["ubuntu-26.04"]'
       read-only-runner: '["ubuntu-26.04"]'
       light-runner: ubuntu-26.04

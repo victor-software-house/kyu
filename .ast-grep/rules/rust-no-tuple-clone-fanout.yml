@@ -8,6 +8,8 @@ note: >-
   helper closure, or clone once where ownership actually transfers instead of
   binding (u1, u2, u3, ...) = (x.clone(), x.clone(), x.clone(), ...).
 ignores:
+  - "generated/schemas/**"
+  - "crates/kyu-config/src/generated.rs"
   - "tests/fixtures/**"
   - "crates/*/tests/fixtures/**"
 rule:

@@ -1,0 +1,18 @@
+# Packslip config for `kyu`.
+bin = ["kyu"]
+
+[[resource]]
+kind = "completion"
+exec = ["kyu", "completion", "{shell}"]
+shells = ["bash", "zsh", "fish", "powershell", "elvish"]
+
+[[resource]]
+kind = "skill"
+name = "kyu"
+archive = "share/skills/kyu"
+
+[[resource]]
+kind = "cli-spec"
+format = "usage"
+bin = "kyu"
+archive = "share/usage/kyu.kdl"

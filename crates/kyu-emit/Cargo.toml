@@ -1,0 +1,40 @@
+[package]
+name = "kyu-emit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Pure-Rust 2024 code emitter for kyu schemas and presets"
+keywords = ["cue", "codegen", "rust", "bok", "serde"]
+categories = ["development-tools", "development-tools::procedural-macro-helpers"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cap-lints", "warn"]
+
+[features]
+default = ["serde"]
+serde = []
+bok = []
+garde = []
+schemars = []
+newtype-validation = []
+diff = []
+
+[dependencies]
+indoc.workspace = true
+kyu-config = { workspace = true, features = ["std"] }
+kyu-ir = { workspace = true, features = ["std"] }
+prettyplease.workspace = true
+quote.workspace = true
+syn = { workspace = true, features = ["full", "parsing", "printing"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+rstest.workspace = true
+
+[lints]
+workspace = true

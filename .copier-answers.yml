@@ -8,24 +8,31 @@ cargo_trusted_owners:
 ci_runner: github-hosted
 clippy_disallowed_methods: []
 clippy_disallowed_types: []
-crate_categories:
-- development-tools
-- config
-crate_keywords:
-- cue
-- cuelang
-- codegen
-- schema
-- rust
-crate_name: kyu
 default_branch: main
-deny_bans: []
+deny_bans:
+-   crate: syn@1
+    reason: use syn 3
+-   crate: syn@2
+    reason: use syn 3
+-   crate: ctl-core
+    reason: CLI framework stays isolated in kyu-cli
+    wrappers:
+    - kyu-cli
+-   crate: rscue-parser
+    reason: CUE parser stays private inside kyu-pure
+    wrappers:
+    - kyu-pure
+-   crate: rscue-core
+    reason: CUE AST core stays private inside kyu-pure
+    wrappers:
+    - kyu-pure
+    - rscue-parser
 deny_ignore: []
 deny_licenses: []
-description: Lossless CUE-to-Rust code generator with Schema IR, pure-Rust and Go
-    frontends, and bok presets
 feature_sets: []
-generated_paths: []
+generated_paths:
+- generated/schemas/**
+- crates/kyu-config/src/generated.rs
 github_owner: victor-software-house
 layer: whole
 layout: workspace
@@ -62,6 +69,7 @@ pieces_extra:
 - rustdoc
 platforms:
 - linux-x64
+- linux-arm64
 - macos-arm64
 project: rust-crate
 prose_fail_level: suggestion
@@ -114,7 +122,7 @@ rust_version: 1.101.0
 test_profiles: []
 tokio: false
 verify_tasks: []
-verify_timeout: 8
+verify_timeout: 12
 workflow_policy:
 - drafts
 - concurrency

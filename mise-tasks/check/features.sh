@@ -4,7 +4,23 @@
 # verify depends on check:features.
 # This file is a starter: the template writes it once and never rewrites it.
 # The repository keeps its own feature sets here.
-# --workspace covers every member of a workspace and the one package of a
-# single crate.
 set -euo pipefail
+
 cargo check --locked --workspace --all-targets --no-default-features
+
+metadata=$(cargo metadata --locked --no-deps --format-version 1)
+
+while IFS=$'\t' read -r pkg feature; do
+  cargo check --locked --package "$pkg" --no-default-features --features "$feature"
+done < <(
+  printf '%s\n' "$metadata" | jq -r '
+    .packages[]
+    | .name as $pkg
+    | (.features | keys[])
+    | select(. != "default")
+    | [$pkg, .]
+    | @tsv
+  '
+)
+
+cargo check --locked --workspace --all-targets --all-features

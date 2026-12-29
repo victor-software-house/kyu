@@ -9,7 +9,7 @@ lockfile = true
 # The platforms CI and contributors use, from the platforms answer. Without
 # it, mise install fills every tool up to the platforms any tool already
 # records, and rewrites the locks.
-lockfile_platforms = ["linux-x64", "macos-arm64"]
+lockfile_platforms = ["linux-x64", "linux-arm64", "macos-arm64"]
 # mise looks up our own releases on GitHub. Its versions host can repeat a "not
 # found" from before a release long after the release is out.
 versions_host_exclude = ["victor-software-house/*"]
@@ -38,6 +38,7 @@ mr-boxington = "packslip:victor-software-house/mr-boxington"
 # The toolchain lives here instead of in mise.dev.toml, because CI loads only
 # MISE_ENV=ci. The stable pin equals rust-toolchain.toml and rust-version.
 [tools]
+"aqua:cue-lang/cue" = "0.18.1"
 rust = [
   # Pinned stable: build, lint, test.
   { version = "1.101.0", profile = "minimal", components = "clippy", mr_boxington = true },
@@ -82,6 +83,7 @@ OPENSPEC_BUDGETS = "proposal=600 design=2500 tasks=1500 note=60 spec=1200 resear
 description = "Every offline check this repository runs"
 depends = [
   "check:toolchain",
+  "codegen:check",
   "format",
   "lint",
   "check:features",

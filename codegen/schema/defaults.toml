@@ -1,0 +1,46 @@
+known_keys = [
+  "config",
+  "backend",
+  "preset",
+  "layout",
+  "vis",
+  "closed_structs",
+  "open_structs",
+  "int_default",
+  "string_type",
+  "bytes_type",
+  "list_type",
+  "bool_mode",
+  "recursive",
+  "non_exhaustive",
+  "nullable_optional",
+  "validation",
+  "schemars",
+  "emit_docs",
+  "emit_defaults",
+  "unsupported_rule",
+  "extra_derives",
+  "header",
+  "targets",
+]
+
+[defaults]
+backend = "pure"
+preset = "serde"
+layout = "module-per-pkg"
+vis = "pub"
+closed_structs = "deny"
+open_structs = "flatten"
+int_default = "narrowest"
+string_type = "String"
+bytes_type = "Vec<u8>"
+list_type = "Vec"
+bool_mode = "flag"
+recursive = "box"
+non_exhaustive = false
+nullable_optional = "option"
+validation = "none"
+schemars = false
+emit_docs = true
+emit_defaults = true
+unsupported_rule = "warn"
