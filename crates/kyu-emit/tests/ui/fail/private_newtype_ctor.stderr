@@ -1,0 +1,23 @@
+error[E0423]: cannot initialize a tuple struct which contains private fields
+ --> tests/ui/fail/private_newtype_ctor.rs:7:20
+  |
+7 |     let _invalid = Port(0);
+  |                    ^^^^
+  |
+  = note: a struct named `Port` exists in another namespace
+note: constructor is not visible here due to private fields
+ --> tests/ui/fail/../generated/combined.rs
+  |
+  | pub struct Port(u16);
+  |                 ^^^ private field
+help: consider making the field publicly accessible
+ --> tests/ui/fail/../generated/combined.rs
+  |
+  | pub struct Port(pub u16);
+  |                 +++
+help: consider importing one of these unit structs instead
+  |
+4 + use crate::combined::listener_builder::members::Port;
+  |
+4 + use crate::combined::target_builder::members::Port;
+  |

@@ -1,0 +1,443 @@
+#[cfg(any(
+    feature = "bok",
+    feature = "garde",
+    feature = "newtype-validation",
+    feature = "schemars"
+))]
+use indoc::indoc;
+#[cfg(any(
+    feature = "bok",
+    feature = "garde",
+    feature = "newtype-validation",
+    feature = "schemars"
+))]
+use insta::assert_snapshot;
+#[cfg(any(
+    feature = "bok",
+    feature = "garde",
+    feature = "newtype-validation",
+    feature = "schemars"
+))]
+use kyu_config::Config;
+#[cfg(any(feature = "garde", feature = "newtype-validation"))]
+use kyu_config::{UnsupportedRule, ValidationMode};
+#[cfg(any(feature = "newtype-validation", feature = "schemars"))]
+use kyu_ir::Literal;
+#[cfg(any(
+    feature = "garde",
+    feature = "newtype-validation",
+    feature = "schemars"
+))]
+use kyu_ir::{SchemaId, Shape};
+#[cfg(any(
+    feature = "bok",
+    feature = "garde",
+    feature = "newtype-validation",
+    feature = "schemars"
+))]
+use rstest::rstest;
+
+#[cfg(any(
+    feature = "bok",
+    feature = "garde",
+    feature = "newtype-validation",
+    feature = "schemars"
+))]
+use super::extract_pure;
+#[cfg(any(feature = "garde", feature = "newtype-validation"))]
+use super::read_fixture;
+#[cfg(any(feature = "bok", feature = "newtype-validation", feature = "schemars"))]
+use crate::emit;
+#[cfg(any(
+    feature = "bok",
+    feature = "garde",
+    feature = "newtype-validation",
+    feature = "schemars"
+))]
+use crate::emit_schema;
+
+#[cfg(feature = "schemars")]
+fn literal_enum_def(id: &str, stem: &str, literals: Vec<Literal>) -> kyu_ir::Definition {
+    use kyu_ir::{Definition, DisjunctionBranch, DisjunctionForm, DisjunctionShape};
+
+    let branches = literals
+        .into_iter()
+        .enumerate()
+        .map(|(idx, lit)| DisjunctionBranch {
+            schema_id: SchemaId::new(format!("{id}.{idx}")),
+            literal: Some(lit),
+            is_default: false,
+            docs: Vec::new(),
+            attributes: Vec::new(),
+        })
+        .collect();
+    Definition {
+        id: SchemaId::new(id),
+        cue_path: String::from(id),
+        rust_stem: String::from(stem),
+        docs: Vec::new(),
+        span: None,
+        attributes: Vec::new(),
+        deprecated: None,
+        rules: Vec::new(),
+        shape: Shape::Disjunction(DisjunctionShape {
+            form: DisjunctionForm::LiteralEnum,
+            tag_field: None,
+            branches,
+        }),
+    }
+}
+
+#[rstest]
+#[cfg(all(feature = "bok", feature = "schemars"))]
+fn schemars_handles_mixed_case_bok_enum_and_all_literals() {
+    use kyu_config::Preset;
+
+    let mut schema = extract_pure(indoc! {r#"
+        package edge
+        #MixedFmt: *"JSON_V1" | "yaml-v2"
+    "#});
+    let lit_def = literal_enum_def(
+        "edge.#AllLiterals",
+        "AllLiterals",
+        vec![
+            Literal::Null,
+            Literal::Bool { flag: true },
+            Literal::Int { number: -7 },
+            Literal::Int {
+                number: i128::from(u64::MAX),
+            },
+            Literal::Uint { number: 42 },
+            Literal::Float {
+                decimal: String::from("1.5"),
+            },
+            Literal::String {
+                text: String::from("ok"),
+            },
+            Literal::Bytes { bytes: vec![1, 2] },
+        ],
+    );
+    schema.roots.push(lit_def.id.clone());
+    let _ = schema.insert_definition(lit_def);
+
+    let emitted = emit_schema(
+        &schema,
+        &Config::default().with_preset(Preset::Bok).with_schemars(),
+    )
+    .expect("mixed-case bok enum and all literal kinds should emit schemars cleanly");
+    assert_snapshot!("schemars_mixed_and_all_literals", emitted.source);
+}
+
+#[rstest]
+#[cfg(feature = "schemars")]
+#[case::signed_overflow(Literal::Int { number: i128::MIN })]
+#[case::unsigned_overflow(Literal::Uint { number: u128::MAX })]
+#[case::non_finite_float(Literal::Float { decimal: String::from("NaN") })]
+fn schemars_literal_enum_rejects_unrepresentable_literals(#[case] bad_lit: Literal) {
+    use kyu_ir::Schema;
+
+    let mut schema = Schema::empty("test");
+    let lit_def = literal_enum_def("edge.#BadLit", "BadLit", vec![bad_lit]);
+    schema.roots.push(lit_def.id.clone());
+    let _ = schema.insert_definition(lit_def);
+
+    let err = emit(&schema, &Config::default().with_schemars())
+        .expect_err("unrepresentable JSON literal must fail");
+    assert_eq!(err.code(), "kyu.emit.unsupported_literal");
+}
+
+#[rstest]
+#[cfg(feature = "garde")]
+fn garde_covers_floats_lists_maps_nested_and_overrides() {
+    let src = read_fixture("garde_edge_cases", "garde_edges.cue");
+    let mut schema = extract_pure(&src);
+    if let Some(def) = schema
+        .definitions
+        .get_mut(&SchemaId::new("gedge.#Host.leaves"))
+        && let Shape::List(list) = &mut def.shape
+    {
+        list.rules.min_len = Some(1);
+        list.rules.max_len = Some(4);
+        list.rules.unique = true;
+    }
+    if let Some(def) = schema
+        .definitions
+        .get_mut(&SchemaId::new("gedge.#Leaf.code"))
+        && let Shape::Primitive {
+            scalar: _,
+            numeric_bounds: _,
+            string_rules: Some(rules),
+        } = &mut def.shape
+    {
+        rules.min_chars = Some(3);
+        rules.max_chars = Some(16);
+    }
+
+    let emitted = emit_schema(
+        &schema,
+        &Config::default()
+            .with_validation(ValidationMode::Garde)
+            .with_unsupported_rule(UnsupportedRule::Comment),
+    )
+    .expect("garde edge cases should emit cleanly");
+    assert_snapshot!("garde_edge_cases", emitted.source);
+}
+
+#[rstest]
+#[cfg(feature = "newtype-validation")]
+fn newtype_covers_root_float_string_list_and_skip() {
+    use kyu_config::{ListRepr, StringRepr};
+
+    let src = read_fixture("newtype_root_edges", "newtype_root_edges.cue");
+    let mut schema = extract_pure(&src);
+    if let Some(def) = schema
+        .definitions
+        .get_mut(&SchemaId::new("ntedge.#MaxOnlyStr"))
+        && let Shape::Primitive {
+            scalar: _,
+            numeric_bounds: _,
+            string_rules,
+        } = &mut def.shape
+    {
+        *string_rules = Some(kyu_ir::StringRules {
+            min_chars: None,
+            max_chars: Some(12),
+            non_empty: false,
+            patterns: Vec::new(),
+            negated_patterns: Vec::new(),
+        });
+    }
+    if let Some(def) = schema.definitions.get_mut(&SchemaId::new("ntedge.#Tags"))
+        && let Shape::List(list) = &mut def.shape
+    {
+        list.rules.min_len = Some(1);
+        list.rules.max_len = Some(8);
+        list.rules.unique = true;
+    }
+    if let Some(def) = schema
+        .definitions
+        .get_mut(&SchemaId::new("ntedge.#MinTwoTags"))
+        && let Shape::List(list) = &mut def.shape
+    {
+        list.rules.min_len = Some(2);
+    }
+    if let Some(def) = schema
+        .definitions
+        .get_mut(&SchemaId::new("ntedge.#MaxOnlyTags"))
+        && let Shape::List(list) = &mut def.shape
+    {
+        list.rules.max_len = Some(4);
+    }
+    if let Some(def) = schema
+        .definitions
+        .get_mut(&SchemaId::new("ntedge.#UniqueFloats"))
+        && let Shape::List(list) = &mut def.shape
+    {
+        list.rules.unique = true;
+    }
+
+    let emitted = emit_schema(
+        &schema,
+        &Config::default()
+            .with_validation(ValidationMode::Newtype)
+            .with_string_repr(StringRepr::BoxStr)
+            .with_list_repr(ListRepr::BoxSlice)
+            .with_unsupported_rule(UnsupportedRule::Comment),
+    )
+    .expect("root newtype edge cases should emit cleanly");
+    assert_snapshot!("newtype_root_edge_cases", emitted.source);
+}
+
+#[rstest]
+#[cfg(feature = "newtype-validation")]
+#[case::uint_out_of_bounds("#A: { x: *10 | int & >=1 & <=5 }", Literal::Uint { number: 99 })]
+#[case::float_out_of_bounds(
+    "#A: { x: *0.5 | float & >=0.0 & <=1.0 }",
+    Literal::Float { decimal: String::from("1.5") }
+)]
+#[case::float_exclusive_edge(
+    "#A: { x: *0.5 | float & >0.0 & <1.0 }",
+    Literal::Float { decimal: String::from("1.0") }
+)]
+#[case::string_empty(
+    r#"#A: { x: *"ok" | string & !="" }"#,
+    Literal::String { text: String::new() }
+)]
+fn newtype_rejects_invalid_default_literals(#[case] src: &str, #[case] bad_default: Literal) {
+    let mut schema = extract_pure(src);
+    if let Some(def) = schema.definitions.get_mut(&SchemaId::new("#A"))
+        && let Shape::Struct(st) = &mut def.shape
+        && let Some(field) = st.fields.first_mut()
+    {
+        field.default_literal = Some(bad_default);
+    }
+    let err = emit(
+        &schema,
+        &Config::default().with_validation(ValidationMode::Newtype),
+    )
+    .expect_err("invalid newtype default must fail");
+    assert_eq!(err.code(), "kyu.emit.unsupported_literal");
+}
+
+#[rstest]
+#[cfg(feature = "bok")]
+fn bok_covers_overrides_double_option_floats_and_no_defaults() {
+    use kyu_config::{BoolMode, NullableOptional, Preset};
+
+    let src = indoc! {r#"
+        package bedge
+        #Inner: {
+            rate: *1.5 | float
+            whole: *2.0 | float
+            count: *4 | uint
+        }
+        #Outer: {
+            opt_inner?: #Inner
+            dbl_inner?: null | #Inner
+            req_null_def: *null | null | string
+            custom_def: string @rust(default="custom_str")
+            trait_def: string @rust(default)
+            flag_param: *false | bool
+            ...
+        }
+    "#};
+    let schema = extract_pure(src);
+    let emitted = emit_schema(
+        &schema,
+        &Config::default()
+            .with_preset(Preset::Bok)
+            .with_bool_mode(BoolMode::Param)
+            .with_nullable_optional(NullableOptional::DoubleOption),
+    )
+    .expect("bok edge cases should emit cleanly");
+    assert_snapshot!("bok_edge_cases", emitted.source);
+
+    let no_defaults = emit_schema(
+        &schema,
+        &Config::default()
+            .with_preset(Preset::Bok)
+            .without_emit_defaults(),
+    )
+    .expect("bok with emit_defaults=false should emit cleanly");
+    assert_snapshot!("bok_without_emit_defaults", no_defaults.source);
+
+    let bad_fn = extract_pure(r#"#Bad: { x: string @rust(default="not::valid::") }"#);
+    let err = emit(&bad_fn, &Config::default().with_preset(Preset::Bok))
+        .expect_err("invalid default function path must fail");
+    assert_eq!(err.code(), "kyu.emit.invalid_override");
+}
+
+#[rstest]
+#[cfg(all(
+    feature = "bok",
+    feature = "garde",
+    feature = "newtype-validation",
+    feature = "schemars"
+))]
+fn review_regressions_cover_newtypes_cycles_garde_inner_and_number_bounds() {
+    use kyu_config::{Layout, Preset};
+
+    // Null default on a nullable newtype enum emits None.
+    let null_enum_nt = extract_pure(indoc! {r#"
+        #Level: "a" | "b"
+        #Wrapped: #Level @rust(newtype)
+        #Cfg: { level: *null | null | #Wrapped }
+    "#});
+    let _ = emit(&null_enum_nt, &Config::default()).expect("null default on nullable newtype enum");
+
+    // Raw literal defaults fail on a nullable alias over a newtype.
+    let null_alias_nt = extract_pure(indoc! {"
+        #Port: int & >=1 & <=65535
+        #MaybePort: null | #Port
+        #Cfg: { port: *8080 | #MaybePort }
+    "});
+    let err = emit(
+        &null_alias_nt,
+        &Config::default().with_validation(ValidationMode::Newtype),
+    )
+    .expect_err("nullable alias over validated newtype must reject raw default");
+    assert_eq!(err.code(), "kyu.emit.unsupported_literal");
+
+    // Regex-only definitions fail under error mode.
+    let regex_only = extract_pure(r#"#Slug: string & =~"^[a-z]+$""#);
+    let regex_err = emit(
+        &regex_only,
+        &Config::default()
+            .with_validation(ValidationMode::Newtype)
+            .with_unsupported_rule(UnsupportedRule::Error),
+    )
+    .expect_err("regex-only named definition must report unmapped rule");
+    assert_eq!(regex_err.code(), "kyu.emit.unsupported_rule");
+
+    // Named newtypes keep docs, derives, number bounds, and fresh error names.
+    let named_nt = extract_pure(indoc! {r#"
+        package reg
+        #Port: int & >=1 & <=65535 @deprecated("use #PortV2") @rust(derive(Default))
+        #PortError: { msg: string }
+        #Slug: string & !="" & =~"^[a-z]+$"
+        #NumBound: number & >=0 & <=100
+        #Nested: {
+            inner: {
+                port: *8080 | #Port
+            }
+        }
+    "#});
+    let split = crate::emit_files(
+        &named_nt,
+        &Config::default()
+            .with_validation(ValidationMode::Newtype)
+            .with_schemars()
+            .with_layout(Layout::ModulePerDef)
+            .with_unsupported_rule(UnsupportedRule::Comment),
+    )
+    .expect("named validated newtypes and cross-module nested defaults should emit");
+    assert_snapshot!("reg_named_port_rs", split.get("port.rs").expect("port.rs"));
+    assert_snapshot!("reg_named_slug_rs", split.get("slug.rs").expect("slug.rs"));
+    assert_snapshot!(
+        "reg_named_num_bound_rs",
+        split.get("num_bound.rs").expect("num_bound.rs")
+    );
+
+    // Test bok with an explicit newtype default and a cycle.
+    let bok_reg = extract_pure(indoc! {"
+        package bokreg
+        #Port: int @rust(newtype)
+        #B: { a?: #A }
+        #A: {
+            b: #B
+            port: *8080 | #Port
+        }
+    "});
+    let bok_out = emit_schema(&bok_reg, &Config::default().with_preset(Preset::Bok))
+        .expect("bok cyclic and explicit newtype default should emit");
+    assert_snapshot!("reg_bok_cycle_and_newtype", bok_out.source);
+
+    // Test garde on newtypes, lists, maps, and number bounds.
+    let garde_reg = extract_pure(indoc! {r#"
+        package gardereg
+        #Port: int & >=1 & <=100 @rust(newtype)
+        #Cfg: {
+            port: #Port
+            nums: [...(int & >=1)]
+            labels: {[string]: string & !=""}
+            score: number & >=0 & <=100
+        }
+    "#});
+    let garde_out = emit_schema(
+        &garde_reg,
+        &Config::default()
+            .with_validation(ValidationMode::Garde)
+            .with_unsupported_rule(UnsupportedRule::Comment),
+    )
+    .expect("garde newtype inner and list/map inner rules should emit");
+    assert_snapshot!("reg_garde_newtype_and_inner", garde_out.source);
+
+    let garde_map_err = emit(
+        &garde_reg,
+        &Config::default()
+            .with_validation(ValidationMode::Garde)
+            .with_unsupported_rule(UnsupportedRule::Error),
+    )
+    .expect_err("primitive map value rule must fail under unsupported_rule = error");
+    assert_eq!(garde_map_err.code(), "kyu.emit.unsupported_rule");
+}

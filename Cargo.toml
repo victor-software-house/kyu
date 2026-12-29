@@ -55,6 +55,7 @@ toml = { version = "1.2.3", default-features = false, features = [
   "parse",
   "serde",
 ] }
+trybuild = { version = "1.0.128", default-features = false }
 vsh-serde-saphyr = { version = "0.0.7", default-features = false, features = [
   "deserialize",
 ] }

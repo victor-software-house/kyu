@@ -1,5 +1,7 @@
 //! Rust enums for `CUE` unions.
 
+pub(crate) mod literal_enum;
+
 use std::collections::BTreeSet;
 
 use kyu_config::{
@@ -12,13 +14,14 @@ use kyu_ir::{
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
 
+use self::literal_enum::literal_variant_stem;
 use crate::{
     EmitError,
-    emitter::{EnumDefault, EnumDeriveMode, ModuleEmitter},
-    literal_enum::literal_variant_stem,
+    emitter::ModuleEmitter,
     naming::{
         allocate_unique_name, make_type_ident, raw_ident_name, serde_kebab_case, to_pascal_case,
     },
+    preset::{EnumDefault, EnumDeriveMode, bok, garde, is_bok, is_garde, is_schemars, schemars},
     rust_syntax::{UsedImport, deprecated_attr_tokens, doc_attr_tokens},
 };
 
@@ -185,6 +188,19 @@ impl ModuleEmitter<'_> {
 
         let variants_meta = resolve_string_enum_variants(def, disj, def_attr)?;
 
+        if is_bok(self.config) {
+            return self.emit_bok_string_enum(
+                def,
+                &ident,
+                &vis,
+                &docs,
+                &deprecated,
+                def_attr,
+                default_derive,
+                variants_meta,
+            );
+        }
+
         let case_style = if variants_meta
             .iter()
             .all(|v| serde_kebab_case(&v.ident_name) == v.wire)
@@ -236,6 +252,78 @@ impl ModuleEmitter<'_> {
             #deprecated
             #derives
             #serde_container
+            #non_exhaustive
+            #vis enum #ident {
+                #(#variant_tokens,)*
+            }
+        });
+        Ok(())
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "string enum helper forwards pre-rendered container tokens and resolved variants"
+    )]
+    fn emit_bok_string_enum(
+        &mut self,
+        def: &Definition,
+        ident: &Ident,
+        vis: &TokenStream,
+        docs: &TokenStream,
+        deprecated: &TokenStream,
+        def_attr: &RustAttr,
+        default_derive: EnumDefault,
+        variants_meta: Vec<StringEnumVariant<'_>>,
+    ) -> Result<(), EmitError> {
+        let derives =
+            self.enum_derives(def, def_attr, EnumDeriveMode::BokEnumStr, default_derive)?;
+        let bok_container = bok::enum_str_container_attr();
+        let schemars_style = is_schemars(self.config).then(|| {
+            schemars::classify_enum_case(
+                variants_meta
+                    .iter()
+                    .map(|v| (v.ident_name.as_str(), v.wire.as_str())),
+            )
+        });
+        let schemars_container =
+            schemars_style.map_or_else(|| quote! {}, schemars::bok_enum_container_attr);
+        let non_exhaustive = self.non_exhaustive_attr(def_attr);
+
+        let mut variant_tokens = Vec::with_capacity(variants_meta.len());
+        for variant in variants_meta {
+            let fallback_doc = if variant.branch.is_default && self.config.emit_defaults {
+                format!(r#"Default variant (`"{}"`)."#, variant.wire)
+            } else {
+                format!(r#"`"{}"` variant."#, variant.wire)
+            };
+            let var_docs = doc_attr_tokens(&variant.branch.docs, &fallback_doc, self.config);
+            let default_attr = if variant.branch.is_default && self.config.emit_defaults {
+                quote! { #[default] }
+            } else {
+                quote! {}
+            };
+            let bok_attr =
+                bok::enum_str_variant_attr(&variant.wire, &variant.ident_name, &variant.aliases);
+            let schemars_var = schemars_style.map_or_else(
+                || quote! {},
+                |style| schemars::bok_enum_variant_attr(&variant.wire, &variant.ident_name, style),
+            );
+            let var_ident = variant.var_ident;
+            variant_tokens.push(quote! {
+                #var_docs
+                #default_attr
+                #bok_attr
+                #schemars_var
+                #var_ident
+            });
+        }
+
+        self.declarations.push(quote! {
+            #docs
+            #deprecated
+            #derives
+            #bok_container
+            #schemars_container
             #non_exhaustive
             #vis enum #ident {
                 #(#variant_tokens,)*
@@ -405,6 +493,19 @@ impl ModuleEmitter<'_> {
             let mut inner_ty =
                 self.resolve_type_expr(&def.id, &branch.schema_id, &ty_hint, &mut var_doc_lines)?;
             inner_ty = self.wrap_cyclic_expr(&def.id, &branch.schema_id, inner_ty, None);
+            let garde_attr = if is_garde(self.config) {
+                let mut unmapped = Vec::new();
+                let attr = garde::target_garde_attr(
+                    self.schema,
+                    self.config,
+                    &branch.schema_id,
+                    &mut unmapped,
+                )?;
+                var_doc_lines.extend(self.handle_unmapped_rules(def, &unmapped)?);
+                attr
+            } else {
+                quote! {}
+            };
             let var_docs = doc_attr_tokens(
                 &var_doc_lines,
                 &format!("`{unique_name}` branch."),
@@ -412,7 +513,7 @@ impl ModuleEmitter<'_> {
             );
             variant_tokens.push(quote! {
                 #var_docs
-                #var_ident(#inner_ty)
+                #var_ident(#garde_attr #inner_ty)
             });
         }
 

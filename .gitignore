@@ -1,3 +1,4 @@
 /target
 /codegen/target
 /.agents/
+/crates/kyu-emit/tests/ui/generated/

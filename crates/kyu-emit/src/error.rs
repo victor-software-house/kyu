@@ -6,6 +6,7 @@ use thiserror::Error;
 
 /// Failure while emitting Rust 2024 code from a [`kyu_ir::Schema`].
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum EmitError {
     /// Generated tokens failed `syn::parse_file`.
     #[error("generated Rust syntax failed to parse")]
@@ -69,6 +70,12 @@ pub enum EmitError {
         /// Optional `CUE` source span.
         span: Option<SourceSpan>,
     },
+    /// Requested preset or option requires a disabled `kyu-emit` Cargo feature.
+    #[error("requested emitter option requires the `{feature}` Cargo feature on `kyu-emit`")]
+    FeatureDisabled {
+        /// Required Cargo feature name.
+        feature: &'static str,
+    },
 }
 
 impl EmitError {
@@ -130,6 +137,7 @@ impl EmitError {
                 detail: _,
                 span: _,
             } => "kyu.emit.unsupported_literal",
+            Self::FeatureDisabled { feature: _ } => "kyu.emit.feature_disabled",
         }
     }
 
@@ -155,7 +163,9 @@ impl EmitError {
                 detail: _,
                 span,
             } => span.as_ref(),
-            Self::InvalidSyntax { source: _ } | Self::MissingDefinition { id: _ } => None,
+            Self::InvalidSyntax { source: _ }
+            | Self::MissingDefinition { id: _ }
+            | Self::FeatureDisabled { feature: _ } => None,
         }
     }
 }

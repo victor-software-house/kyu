@@ -1,20 +1,20 @@
 //! Default helper code for `kyu-emit`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kyu_config::{
     AttrScope, BytesRepr, Config, FieldIndirection, StringRepr, parse_rust_attributes,
 };
-use kyu_ir::{Definition, DisjunctionForm, Literal, Scalar, Schema, Shape, SourceSpan};
+use kyu_ir::{Definition, DisjunctionForm, Literal, Scalar, Schema, SchemaId, Shape, SourceSpan};
 use proc_macro2::{Ident, Literal as ProcLiteral, Span, TokenStream};
 use quote::quote;
 
 use crate::{
     EmitError,
-    disjunction::resolve_string_enum_variants,
+    disjunction::{literal_enum::resolve_literal_enum_variants, resolve_string_enum_variants},
     fields::{FieldSerdeContext, resolve_default_target},
-    literal_enum::resolve_literal_enum_variants,
     naming::{allocate_unique_name, default_fn_name},
+    preset::newtype::{CrossModuleDefault, NewtypeInvariant, NewtypeMeta},
     rust_syntax::UsedImport,
 };
 
@@ -22,12 +22,14 @@ use crate::{
 pub(crate) enum DefaultEmission {
     /// Type `Default` matches the `CUE` default.
     TraitDefault,
-    /// Helper function for `#[serde(default = "...")]`.
+    /// Helper function for `#[serde(default = "...")]` plus its value body.
     HelperFn {
         /// Helper function name.
         fn_name: String,
         /// Helper function tokens.
         fn_tokens: TokenStream,
+        /// Standalone value expression body (also reused by `bok` defaults).
+        body_expr: TokenStream,
     },
 }
 
@@ -39,6 +41,12 @@ pub(crate) struct DefaultTarget<'a> {
     pub(crate) resolved_def: Option<&'a Definition>,
     /// Inner shape when the target is a newtype.
     pub(crate) newtype_inner_shape: Option<&'a Shape>,
+    /// Invariant when the target is a synthesized validated newtype.
+    pub(crate) validated_newtype: Option<&'a NewtypeInvariant>,
+    /// All validated newtypes known in the active schema.
+    pub(crate) validated_newtypes: &'a BTreeMap<SchemaId, NewtypeMeta>,
+    /// Whether the validated newtype lives in a sibling generated module.
+    pub(crate) cross_module_validated_newtype: CrossModuleDefault,
     /// Active codegen config.
     pub(crate) config: &'a Config,
 }
@@ -99,35 +107,54 @@ fn emit_value_default(
     imports: &mut BTreeSet<UsedImport>,
     used_default_fns: &mut BTreeSet<String>,
 ) -> Result<Option<DefaultEmission>, EmitError> {
-    let is_newtype = target.newtype_inner_shape.is_some();
+    if let Some(invariant) = target.validated_newtype {
+        invariant.check_literal(target.field_ctx.parent, literal)?;
+    }
+
+    let is_validated = target.validated_newtype.is_some();
+    let is_newtype = is_validated || target.newtype_inner_shape.is_some();
     let effective_shape = target
         .newtype_inner_shape
         .or_else(|| target.resolved_def.map(|def| &def.shape));
 
-    if !is_newtype
-        && target.indirection().is_none()
-        && is_trait_default(literal, effective_shape, target)
-    {
-        return Ok(Some(DefaultEmission::TraitDefault));
-    }
+    match (is_newtype, effective_shape) {
+        (true, Some(Shape::Disjunction(_)))
+            if !(matches!(literal, Literal::Null) && target.nullable()) =>
+        {
+            Err(EmitError::unsupported_literal(
+                target.field_ctx.parent,
+                r#"default literal on a newtype wrapping an enum or nullable alias requires `@rust(default = "fn")`"#,
+            ))
+        }
+        (false, shape)
+            if target.indirection().is_none() && is_trait_default(literal, shape, target) =>
+        {
+            Ok(Some(DefaultEmission::TraitDefault))
+        }
+        (_, shape) => Ok(
+            primitive_literal_expr(literal, shape, target, imports)?.map(
+                |(mut constness, mut expr)| {
+                    if is_newtype && !matches!(literal, Literal::Null) {
+                        let base_ty = target.field_ctx.base_ty;
+                        let direct_newtype = is_validated
+                            || target
+                                .resolved_def
+                                .is_some_and(|def| def.id == target.field_ctx.field.schema_id);
+                        expr = if matches!(
+                            target.cross_module_validated_newtype,
+                            CrossModuleDefault::SuperDefaultCtor
+                        ) {
+                            quote! { #base_ty::from_validated_default(#expr) }
+                        } else if direct_newtype {
+                            quote! { #base_ty(#expr) }
+                        } else {
+                            quote! { #base_ty { 0: #expr } }
+                        };
+                    }
 
-    Ok(
-        primitive_literal_expr(literal, effective_shape, target, imports)?.map(
-            |(mut constness, mut expr)| {
-                if is_newtype && !matches!(literal, Literal::Null) {
-                    let base_ty = target.field_ctx.base_ty;
-                    let direct_newtype = target
-                        .resolved_def
-                        .is_some_and(|def| def.id == target.field_ctx.field.schema_id);
-                    expr = if direct_newtype {
-                        quote! { #base_ty(#expr) }
-                    } else {
-                        quote! { #base_ty { 0: #expr } }
-                    };
-                }
-
-                let (wrapped_const, wrapped_expr) =
-                    if matches!(literal, Literal::Null) && target.nullable() {
+                    let (wrapped_const, wrapped_expr) = if matches!(literal, Literal::Null)
+                        && target.nullable()
+                    {
                         (FnConstness::Const, quote! { None })
                     } else {
                         let wrapped =
@@ -139,10 +166,11 @@ fn emit_value_default(
                         }
                     };
 
-                build_helper_fn(target, wrapped_const, &wrapped_expr, used_default_fns)
-            },
+                    build_helper_fn(target, wrapped_const, &wrapped_expr, used_default_fns)
+                },
+            ),
         ),
-    )
+    }
 }
 
 fn emit_enum_default(
@@ -234,7 +262,9 @@ fn emit_nullable_alias_default(
             )
         })?;
     let (inner_def, inner_newtype) = resolve_default_target(schema, &branch.schema_id);
-    let inner_shape = if inner_newtype.is_some() {
+    let inner_is_validated = target.validated_newtypes.contains_key(&branch.schema_id)
+        || inner_def.is_some_and(|d| target.validated_newtypes.contains_key(&d.id));
+    let inner_shape = if inner_newtype.is_some() || inner_is_validated {
         return Err(EmitError::unsupported_literal(
             def,
             r#"default literal on a nullable alias wrapping a newtype requires `@rust(default = "fn")`"#,
@@ -242,6 +272,12 @@ fn emit_nullable_alias_default(
     } else {
         inner_def.map(|d| &d.shape)
     };
+    if matches!(inner_shape, Some(Shape::Disjunction(_))) {
+        return Err(EmitError::unsupported_literal(
+            def,
+            r#"default literal on a nullable alias wrapping an enum requires `@rust(default = "fn")`"#,
+        ));
+    }
     let (mut constness, expr) = primitive_literal_expr(literal, inner_shape, target, imports)?
         .ok_or_else(|| {
             EmitError::unsupported_literal(
@@ -346,7 +382,11 @@ fn build_helper_fn(
             }
         },
     };
-    DefaultEmission::HelperFn { fn_name, fn_tokens }
+    DefaultEmission::HelperFn {
+        fn_name,
+        fn_tokens,
+        body_expr: body.clone(),
+    }
 }
 
 fn is_trait_default(literal: &Literal, shape: Option<&Shape>, target: &DefaultTarget<'_>) -> bool {

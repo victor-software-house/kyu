@@ -90,8 +90,20 @@ pub(crate) fn render_module(
     helpers: &[TokenStream],
 ) -> Result<String, EmitError> {
     let mut use_stmts = Vec::new();
+    if imports.contains(&UsedImport::Fmt) {
+        use_stmts.push(quote! { use core::fmt; });
+    }
+    if imports.contains(&UsedImport::Borrow) {
+        use_stmts.push(quote! { use std::borrow; });
+    }
     if imports.contains(&UsedImport::BTreeMap) {
         use_stmts.push(quote! { use std::collections::BTreeMap; });
+    }
+    if imports.contains(&UsedImport::HashSet) {
+        use_stmts.push(quote! { use std::collections::HashSet; });
+    }
+    if imports.contains(&UsedImport::StdError) {
+        use_stmts.push(quote! { use std::error; });
     }
     if imports.contains(&UsedImport::Arc) {
         use_stmts.push(quote! { use std::sync::Arc; });

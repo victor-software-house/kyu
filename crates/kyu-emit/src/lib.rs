@@ -21,8 +21,8 @@ mod emitter;
 mod error;
 mod fields;
 mod layout;
-mod literal_enum;
 mod naming;
+mod preset;
 mod rust_syntax;
 
 use std::collections::BTreeMap;

@@ -13,8 +13,9 @@ use quote::quote;
 use crate::rust_syntax::UsedImport;
 use crate::{
     EmitError,
-    emitter::{EnumDefault, EnumDeriveMode, ModuleEmitter},
+    emitter::ModuleEmitter,
     naming::{allocate_unique_name, make_type_ident, to_pascal_case},
+    preset::{EnumDefault, EnumDeriveMode, is_schemars, schemars},
     rust_syntax::{deprecated_attr_tokens, doc_attr_tokens},
 };
 
@@ -103,6 +104,18 @@ impl ModuleEmitter<'_> {
 
         #[cfg(feature = "serde")]
         self.emit_literal_enum_serde(def, &ident, type_name, &entries)?;
+
+        if is_schemars(self.config) {
+            let literals: Vec<Literal> = entries.iter().map(|(_, lit, _)| lit.clone()).collect();
+            let schema_impl = schemars::emit_literal_enum_json_schema(
+                def,
+                &ident,
+                type_name,
+                &literals,
+                &mut self.imports,
+            )?;
+            self.declarations.push(schema_impl);
+        }
         Ok(())
     }
 

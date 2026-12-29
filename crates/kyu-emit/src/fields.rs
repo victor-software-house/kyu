@@ -1,4 +1,5 @@
-//! Struct fields and `serde` tags.
+//! Struct fields, `serde` tags, `bok` field plans, `garde` rules, and inline
+//! validated newtypes.
 
 use std::collections::BTreeSet;
 
@@ -18,10 +19,65 @@ use crate::{
     defaults::{DefaultEmission, DefaultTarget, emit_literal_default},
     emitter::ModuleEmitter,
     naming::{
-        allocate_unique_name, make_field_ident, raw_ident_name, to_pascal_case, to_snake_case,
+        allocate_unique_name, make_field_ident, make_type_ident, raw_ident_name, to_pascal_case,
+        to_snake_case,
+    },
+    preset::{
+        bok::{self, BokFieldInput, BokFieldPlan, DefaultHoist},
+        garde, is_bok, is_garde, is_newtype_validation,
+        newtype::{self, CrossModuleDefault, NewtypeCopy, NewtypeInvariant, NewtypeMeta},
     },
     rust_syntax::{UsedImport, doc_attr_tokens, parse_type_override, string_type_tokens},
 };
+
+/// Whether a field belongs to a named struct or an enum struct variant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FieldPosition {
+    /// Named struct field (supports `bok` attributes).
+    Struct,
+    /// Tagged enum struct-variant field (no `bok` attributes).
+    EnumVariant,
+}
+
+/// Prepared field tokens awaiting optional struct-level `bok` hoist rendering.
+pub(crate) struct PreparedField {
+    docs: TokenStream,
+    serde_attr: TokenStream,
+    garde_attr: TokenStream,
+    bok_plan: Option<BokFieldPlan>,
+    vis: TokenStream,
+    ident: Ident,
+    ty: TokenStream,
+}
+
+impl PreparedField {
+    /// Returns the planned `bok` field metadata, if any.
+    pub(crate) const fn bok_plan(&self) -> Option<&BokFieldPlan> {
+        self.bok_plan.as_ref()
+    }
+
+    /// Renders this prepared field into Rust field tokens.
+    pub(crate) fn into_tokens(self, hoist: DefaultHoist) -> TokenStream {
+        let Self {
+            docs,
+            serde_attr,
+            garde_attr,
+            bok_plan,
+            vis,
+            ident,
+            ty,
+        } = self;
+        let bok_attr =
+            bok_plan.map_or_else(|| quote! {}, |plan| bok::render_field_attr(&plan, hoist));
+        quote! {
+            #docs
+            #serde_attr
+            #bok_attr
+            #garde_attr
+            #vis #ident: #ty
+        }
+    }
+}
 
 pub(crate) struct FieldSerdeContext<'a> {
     pub(crate) parent: &'a Definition,
@@ -33,6 +89,11 @@ pub(crate) struct FieldSerdeContext<'a> {
     pub(crate) base_ty: &'a TokenStream,
     pub(crate) field_ty: &'a TokenStream,
     pub(crate) indirection: Option<FieldIndirection>,
+}
+
+struct InlineNewtypeResolution {
+    base_ty: TokenStream,
+    meta: Option<NewtypeMeta>,
 }
 
 impl ModuleEmitter<'_> {
@@ -49,29 +110,40 @@ impl ModuleEmitter<'_> {
             if strip_tag_field.is_some_and(|tag| field.name == tag) {
                 continue;
             }
-            if let Some(tokens) =
-                self.emit_struct_field(def, variant_prefix, field, None, &mut used_names)?
-            {
-                fields.push(tokens);
+            if let Some(prepared) = self.prepare_struct_field(
+                def,
+                variant_prefix,
+                field,
+                None,
+                FieldPosition::EnumVariant,
+                &mut used_names,
+            )? {
+                fields.push(prepared.into_tokens(DefaultHoist::PerField));
             }
         }
         let empty_vis = quote! {};
-        if let Some(extra_field) =
-            self.emit_open_or_pattern_field(def, st, variant_prefix, &empty_vis, &mut used_names)?
-        {
-            fields.push(extra_field);
+        if let Some(extra_field) = self.prepare_open_or_pattern_field(
+            def,
+            st,
+            variant_prefix,
+            &empty_vis,
+            FieldPosition::EnumVariant,
+            &mut used_names,
+        )? {
+            fields.push(extra_field.into_tokens(DefaultHoist::PerField));
         }
         Ok(fields)
     }
 
-    pub(crate) fn emit_struct_field(
+    pub(crate) fn prepare_struct_field(
         &mut self,
         parent: &Definition,
         parent_name: &str,
         field: &StructField,
         field_vis: Option<&TokenStream>,
+        position: FieldPosition,
         used_names: &mut BTreeSet<String>,
-    ) -> Result<Option<TokenStream>, EmitError> {
+    ) -> Result<Option<PreparedField>, EmitError> {
         let field_attr = parse_rust_attributes(AttrScope::Field, &field.attributes)?;
         if field_attr.skip {
             return Ok(None);
@@ -84,13 +156,18 @@ impl ModuleEmitter<'_> {
         let rust_name = allocate_unique_name(&base_rust_name, used_names);
         let field_ident = make_field_ident(&rust_name, &parent.cue_path, field.span.as_ref())?;
         let hint = format!("{parent_name}{}", to_pascal_case(&field.name));
+        let vis = field_vis.cloned().unwrap_or_default();
         let mut inline_notes = Vec::new();
-        let base_ty = match field_attr.type_override.as_deref() {
-            Some(raw_ty) => parse_type_override(raw_ty, &parent.cue_path, field.span.as_ref())?,
-            None => {
-                self.resolve_type_expr(&parent.id, &field.schema_id, &hint, &mut inline_notes)?
-            }
-        };
+        let resolved_ty = self.resolve_field_base_expr(
+            parent,
+            field,
+            &field_attr,
+            &hint,
+            &vis,
+            &mut inline_notes,
+        )?;
+        let base_ty = resolved_ty.base_ty;
+
         let indirection =
             self.effective_indirection(&parent.id, &field.schema_id, field_attr.indirection);
         let boxed_ty = self.wrap_cyclic_expr(
@@ -112,7 +189,20 @@ impl ModuleEmitter<'_> {
             field_ty: &boxed_ty,
             indirection,
         };
-        let serde_attr = self.build_field_serde_attr(&ctx)?;
+        let literal_emission = self
+            .compute_literal_default(&ctx, resolved_ty.meta.as_ref().map(|meta| &meta.invariant))?;
+        let serde_attr = self.build_field_serde_attr(&ctx, literal_emission.as_ref());
+        let (garde_attr, bok_plan) = self.build_field_preset_attrs(
+            parent,
+            field,
+            &field_attr,
+            position,
+            indirection,
+            literal_emission,
+            resolved_ty.meta.as_ref().map(|meta| meta.copy),
+            &mut inline_notes,
+        )?;
+
         let mut docs_lines = field.docs.clone();
         docs_lines.extend(inline_notes);
         let docs = doc_attr_tokens(
@@ -120,37 +210,195 @@ impl ModuleEmitter<'_> {
             &format!("`{}` field.", field.name),
             self.config,
         );
-        let vis = field_vis.cloned().unwrap_or_default();
 
-        Ok(Some(quote! {
-            #docs
-            #serde_attr
-            #vis #field_ident: #final_ty
+        Ok(Some(PreparedField {
+            docs,
+            serde_attr,
+            garde_attr,
+            bok_plan,
+            vis,
+            ident: field_ident,
+            ty: final_ty,
         }))
     }
 
-    pub(crate) fn emit_open_or_pattern_field(
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "field preset planning gathers field IR, attributes, indirection, defaults, and diagnostics"
+    )]
+    fn build_field_preset_attrs(
+        &mut self,
+        parent: &Definition,
+        field: &StructField,
+        field_attr: &RustAttr,
+        position: FieldPosition,
+        indirection: Option<FieldIndirection>,
+        literal_emission: Option<DefaultEmission>,
+        validated_newtype: Option<NewtypeCopy>,
+        inline_notes: &mut Vec<String>,
+    ) -> Result<(TokenStream, Option<BokFieldPlan>), EmitError> {
+        let garde_attr = if is_garde(self.config) {
+            let mut unmapped = Vec::new();
+            let attr = garde::field_garde_attr(
+                self.schema,
+                self.config,
+                field,
+                field_attr,
+                &mut unmapped,
+            )?;
+            inline_notes.extend(self.handle_unmapped_rules(parent, &unmapped)?);
+            attr
+        } else {
+            quote! {}
+        };
+
+        let bok_plan = if matches!(position, FieldPosition::Struct)
+            && is_bok(self.config)
+            && let Some(schema_plan) = self.bok_plan
+        {
+            let (default_expr, is_trait_default) = match literal_emission {
+                Some(DefaultEmission::TraitDefault) => (None, true),
+                Some(DefaultEmission::HelperFn {
+                    body_expr,
+                    fn_name: _,
+                    fn_tokens: _,
+                }) => (Some(body_expr), false),
+                None => (None, false),
+            };
+            let input = BokFieldInput {
+                parent_id: &parent.id,
+                field,
+                field_attr,
+                indirection,
+                default_expr,
+                is_trait_default,
+                target_enum_has_default: field_attr.type_override.is_none()
+                    && self.target_enum_has_default(&field.schema_id),
+                validated_newtype,
+            };
+            let (plan, nested_target) = bok::plan_struct_field(
+                self.schema,
+                self.config,
+                self.pkg_attr,
+                schema_plan,
+                &input,
+            )?;
+            if let Some(target_id) = nested_target {
+                bok::record_partial_cross_import(
+                    &target_id,
+                    &self.current_module_stem,
+                    self.root_owners,
+                    &self.type_names,
+                    &mut self.cross_imports,
+                );
+            }
+            Some(plan)
+        } else {
+            None
+        };
+
+        Ok((garde_attr, bok_plan))
+    }
+
+    fn resolve_field_base_expr(
+        &mut self,
+        parent: &Definition,
+        field: &StructField,
+        field_attr: &RustAttr,
+        hint: &str,
+        vis: &TokenStream,
+        inline_notes: &mut Vec<String>,
+    ) -> Result<InlineNewtypeResolution, EmitError> {
+        if let Some(raw_ty) = field_attr.type_override.as_deref() {
+            let base_ty = parse_type_override(raw_ty, &parent.cue_path, field.span.as_ref())?;
+            Ok(InlineNewtypeResolution {
+                base_ty,
+                meta: None,
+            })
+        } else if is_newtype_validation(self.config)
+            && !self.type_names.contains_key(&field.schema_id)
+            && let Some(synthesized) =
+                self.try_emit_inline_validated_newtype(parent, field, hint, vis, inline_notes)?
+        {
+            Ok(synthesized)
+        } else {
+            let base_ty =
+                self.resolve_type_expr(&parent.id, &field.schema_id, hint, inline_notes)?;
+            let meta = self.validated_newtypes.get(&field.schema_id).cloned();
+            Ok(InlineNewtypeResolution { base_ty, meta })
+        }
+    }
+
+    fn try_emit_inline_validated_newtype(
+        &mut self,
+        parent: &Definition,
+        field: &StructField,
+        hint: &str,
+        vis: &TokenStream,
+        inline_notes: &mut Vec<String>,
+    ) -> Result<Option<InlineNewtypeResolution>, EmitError> {
+        let Some(target_def) = self.schema.definition(&field.schema_id) else {
+            return Ok(None);
+        };
+        let elem_caps = self.list_element_caps(&target_def.shape);
+        let unmapped = newtype::collect_unmapped_rules(&target_def.shape, elem_caps);
+        let unmapped_notes = self.handle_unmapped_rules(parent, &unmapped)?;
+
+        let mut newtype_docs = field.docs.clone();
+        newtype_docs.extend(self.handle_unmapped_rules(target_def, &target_def.rules)?);
+        newtype_docs.extend(unmapped_notes.iter().cloned());
+
+        let unique = allocate_unique_name(hint, &mut self.used_type_names);
+        let err_name = allocate_unique_name(&format!("{unique}Error"), &mut self.used_type_names);
+        let emitted = self.emit_validated_newtype_shape(
+            target_def,
+            None,
+            &unique,
+            &err_name,
+            vis,
+            &mut newtype_docs,
+            CrossModuleDefault::PrivateOnly,
+            elem_caps,
+        )?;
+        let Some(validated) = emitted else {
+            self.used_type_names.remove(&unique);
+            self.used_type_names.remove(&err_name);
+            inline_notes.extend(unmapped_notes);
+            return Ok(None);
+        };
+
+        self.declarations.extend(validated.declarations);
+        let ident = make_type_ident(&unique, &parent.cue_path, field.span.as_ref())?;
+        Ok(Some(InlineNewtypeResolution {
+            base_ty: quote! { #ident },
+            meta: Some(validated.meta),
+        }))
+    }
+
+    pub(crate) fn prepare_open_or_pattern_field(
         &mut self,
         parent: &Definition,
         st: &StructShape,
         parent_name: &str,
         vis: &TokenStream,
+        position: FieldPosition,
         used_names: &mut BTreeSet<String>,
-    ) -> Result<Option<TokenStream>, EmitError> {
+    ) -> Result<Option<PreparedField>, EmitError> {
         let mut inline_notes = Vec::new();
-        let value_ty = if let [single] = st.patterns.as_slice() {
-            self.resolve_type_expr(
+        let (value_ty, entry_schema_id) = if let [single] = st.patterns.as_slice() {
+            let ty = self.resolve_type_expr(
                 &parent.id,
                 &single.entry_schema,
                 &format!("{parent_name}Entry"),
                 &mut inline_notes,
-            )?
+            )?;
+            (ty, Some(&single.entry_schema))
         } else if !st.patterns.is_empty()
             || (matches!(st.openness, StructOpenness::Open)
                 && matches!(self.config.open_structs, OpenStructs::Flatten))
         {
             self.imports.insert(UsedImport::JsonDynamic);
-            quote! { JsonValue }
+            (quote! { JsonValue }, None)
         } else {
             return Ok(None);
         };
@@ -165,24 +413,96 @@ impl ModuleEmitter<'_> {
         } else {
             quote! {}
         };
+        let garde_attr = if is_garde(self.config) {
+            let mut unmapped = Vec::new();
+            let attr = garde::extra_field_garde_attr(
+                self.schema,
+                self.config,
+                entry_schema_id,
+                &mut unmapped,
+            )?;
+            inline_notes.extend(self.handle_unmapped_rules(parent, &unmapped)?);
+            attr
+        } else {
+            quote! {}
+        };
+        let bok_plan = (matches!(position, FieldPosition::Struct) && is_bok(self.config))
+            .then(bok::plan_extra_field);
         let docs = doc_attr_tokens(
             &inline_notes,
             "Additional keys preserved on round-trip.",
             self.config,
         );
-        Ok(Some(quote! {
-            #docs
-            #serde_attr
-            #vis #ident: BTreeMap<#key_ty, #value_ty>
+        Ok(Some(PreparedField {
+            docs,
+            serde_attr,
+            garde_attr,
+            bok_plan,
+            vis: vis.clone(),
+            ident,
+            ty: quote! { BTreeMap<#key_ty, #value_ty> },
         }))
+    }
+
+    fn compute_literal_default(
+        &mut self,
+        ctx: &FieldSerdeContext<'_>,
+        validated_newtype: Option<&NewtypeInvariant>,
+    ) -> Result<Option<DefaultEmission>, EmitError> {
+        let Some(lit) = ctx.field.default_literal.as_ref().filter(|_| {
+            !ctx.field.optional
+                && ctx.field_attr.default_override.is_none()
+                && self.config.emit_defaults
+        }) else {
+            return Ok(None);
+        };
+        if ctx.field_attr.type_override.is_some() && !matches!(lit, Literal::Null) {
+            Err(EmitError::InvalidOverride {
+                path: format!("{}.{}", ctx.parent.cue_path, ctx.field.name),
+                detail: String::from(
+                    r#"field with `@rust(type = ...)` and a `CUE` default must also set `@rust(default)` or `@rust(default = "fn")`"#,
+                ),
+                span: ctx.field.span.clone(),
+            })
+        } else {
+            let (resolved_def, newtype_inner_shape) =
+                resolve_default_target(self.schema, &ctx.field.schema_id);
+            let cross_module_validated_newtype = if validated_newtype.is_some()
+                && self
+                    .root_owners
+                    .get(&ctx.field.schema_id)
+                    .is_some_and(|owner| owner != &self.current_module_stem)
+            {
+                CrossModuleDefault::SuperDefaultCtor
+            } else {
+                CrossModuleDefault::PrivateOnly
+            };
+            let target = DefaultTarget {
+                field_ctx: ctx,
+                resolved_def,
+                newtype_inner_shape,
+                validated_newtype,
+                validated_newtypes: &self.validated_newtypes,
+                cross_module_validated_newtype,
+                config: self.config,
+            };
+            emit_literal_default(
+                self.schema,
+                lit,
+                &target,
+                &mut self.imports,
+                &mut self.used_default_fns,
+            )
+        }
     }
 
     fn build_field_serde_attr(
         &mut self,
         ctx: &FieldSerdeContext<'_>,
-    ) -> Result<TokenStream, EmitError> {
+        literal_emission: Option<&DefaultEmission>,
+    ) -> TokenStream {
         if !cfg!(feature = "serde") {
-            return Ok(quote! {});
+            return quote! {};
         }
         let mut parts = Vec::new();
         let raw_ident = raw_ident_name(ctx.ident);
@@ -212,100 +532,70 @@ impl ModuleEmitter<'_> {
                 self.needs_double_option = true;
             }
         } else if ctx.field.nullable {
-            self.push_nullable_serde_parts(ctx, &mut parts)?;
+            self.push_nullable_serde_parts(ctx, literal_emission, &mut parts);
         } else {
-            self.push_required_serde_parts(ctx, &mut parts)?;
+            self.push_required_serde_parts(ctx, literal_emission, &mut parts);
         }
 
         if parts.is_empty() {
-            Ok(quote! {})
+            quote! {}
         } else {
-            Ok(quote! { #[serde(#(#parts),*)] })
+            quote! { #[serde(#(#parts),*)] }
         }
     }
 
     fn push_nullable_serde_parts(
         &mut self,
         ctx: &FieldSerdeContext<'_>,
+        literal_emission: Option<&DefaultEmission>,
         parts: &mut Vec<TokenStream>,
-    ) -> Result<(), EmitError> {
+    ) {
         match ctx.field_attr.default_override.as_ref() {
             Some(AttrDefault::TraitDefault) => parts.push(quote! { default }),
             Some(AttrDefault::FunctionPath(path)) => parts.push(quote! { default = #path }),
-            None => {
-                if self.config.emit_defaults
-                    && let Some(ref lit) = ctx.field.default_literal
-                {
-                    self.push_literal_default_part(ctx, lit, parts)?;
-                } else {
-                    parts.push(quote! { deserialize_with = "Option::deserialize" });
+            None => match literal_emission {
+                Some(DefaultEmission::TraitDefault) => parts.push(quote! { default }),
+                Some(DefaultEmission::HelperFn {
+                    fn_name,
+                    fn_tokens,
+                    body_expr: _,
+                }) => {
+                    parts.push(quote! { default = #fn_name });
+                    self.default_fns.push(fn_tokens.clone());
                 }
-            }
+                None => parts.push(quote! { deserialize_with = "Option::deserialize" }),
+            },
         }
-        Ok(())
     }
 
     fn push_required_serde_parts(
         &mut self,
         ctx: &FieldSerdeContext<'_>,
+        literal_emission: Option<&DefaultEmission>,
         parts: &mut Vec<TokenStream>,
-    ) -> Result<(), EmitError> {
+    ) {
         match ctx.field_attr.default_override.as_ref() {
             Some(AttrDefault::TraitDefault) => parts.push(quote! { default }),
             Some(AttrDefault::FunctionPath(path)) => parts.push(quote! { default = #path }),
-            None if self.config.emit_defaults => {
-                if let Some(ref lit) = ctx.field.default_literal {
-                    self.push_literal_default_part(ctx, lit, parts)?;
-                } else if ctx.field_attr.type_override.is_none()
-                    && self.target_enum_has_default(&ctx.field.schema_id)
+            None if self.config.emit_defaults => match literal_emission {
+                Some(DefaultEmission::TraitDefault) => parts.push(quote! { default }),
+                Some(DefaultEmission::HelperFn {
+                    fn_name,
+                    fn_tokens,
+                    body_expr: _,
+                }) => {
+                    parts.push(quote! { default = #fn_name });
+                    self.default_fns.push(fn_tokens.clone());
+                }
+                None if ctx.field_attr.type_override.is_none()
+                    && self.target_enum_has_default(&ctx.field.schema_id) =>
                 {
                     parts.push(quote! { default });
                 }
-            }
+                None => {}
+            },
             None => {}
         }
-        Ok(())
-    }
-
-    fn push_literal_default_part(
-        &mut self,
-        ctx: &FieldSerdeContext<'_>,
-        lit: &Literal,
-        parts: &mut Vec<TokenStream>,
-    ) -> Result<(), EmitError> {
-        if ctx.field_attr.type_override.is_some() && !matches!(lit, Literal::Null) {
-            return Err(EmitError::InvalidOverride {
-                path: format!("{}.{}", ctx.parent.cue_path, ctx.field.name),
-                detail: String::from(
-                    r#"field with `@rust(type = ...)` and a `CUE` default must also set `@rust(default)` or `@rust(default = "fn")`"#,
-                ),
-                span: ctx.field.span.clone(),
-            });
-        }
-        let (resolved_def, newtype_inner_shape) =
-            resolve_default_target(self.schema, &ctx.field.schema_id);
-        let target = DefaultTarget {
-            field_ctx: ctx,
-            resolved_def,
-            newtype_inner_shape,
-            config: self.config,
-        };
-        if let Some(emission) = emit_literal_default(
-            self.schema,
-            lit,
-            &target,
-            &mut self.imports,
-            &mut self.used_default_fns,
-        )? {
-            match emission {
-                DefaultEmission::TraitDefault => parts.push(quote! { default }),
-                DefaultEmission::HelperFn { fn_name, fn_tokens } => {
-                    parts.push(quote! { default = #fn_name });
-                    self.default_fns.push(fn_tokens);
-                }
-            }
-        }
-        Ok(())
     }
 
     fn target_enum_has_default(&self, schema_id: &SchemaId) -> bool {

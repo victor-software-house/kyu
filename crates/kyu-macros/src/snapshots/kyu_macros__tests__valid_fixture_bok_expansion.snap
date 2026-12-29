@@ -1,0 +1,5 @@
+---
+source: crates/kyu-macros/src/tests.rs
+expression: rendered
+---
+const _ : & [u8] = include_bytes ! ("<ROOT>/service.cue") ; use serde :: { Deserialize , Serialize } ; # [doc = " Generated `service.#Service` struct."] # [derive (Clone , Debug , PartialEq , Eq , Hash , Serialize , Deserialize , bok :: Builder , bok :: With , bok :: Getter , bok :: Partial)] # [bok (partial (derive (Clone , Debug , PartialEq , Eq)))] # [serde (deny_unknown_fields)] pub struct Service { # [doc = " `port` field."] # [serde (default = "default_service_port")] # [bok (default = 8080_i64)] pub port : i64 , # [doc = " `name` field."] pub name : String , } const fn default_service_port () -> i64 { 8080 }

@@ -1,0 +1,18 @@
+error[E0061]: this method takes 0 arguments but 1 argument was supplied
+ --> tests/ui/fail/bool_flag_rejects_arg.rs:7:45
+  |
+7 |     let _builder = ServiceConfig::builder().tls(true);
+  |                                             ^^^ ---- unexpected argument of type `bool`
+  |
+note: method defined here
+ --> tests/ui/fail/../generated/bok_service.rs
+  |
+  |     bok::Builder,
+...
+  |     pub tls: bool,
+  |         ^^^
+help: remove the extra argument
+  |
+7 -     let _builder = ServiceConfig::builder().tls(true);
+7 +     let _builder = ServiceConfig::builder().tls();
+  |
