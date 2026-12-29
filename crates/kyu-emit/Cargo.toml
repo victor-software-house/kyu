@@ -9,6 +9,7 @@ readme.workspace = true
 description = "Pure-Rust 2024 code emitter for kyu schemas and presets"
 keywords = ["cue", "codegen", "rust", "bok", "serde"]
 categories = ["development-tools", "development-tools::procedural-macro-helpers"]
+autotests = false
 
 [package.metadata.docs.rs]
 all-features = true
@@ -34,10 +35,27 @@ syn = { workspace = true, features = ["full", "parsing", "printing"] }
 thiserror.workspace = true
 
 [dev-dependencies]
+bok = { workspace = true, features = [
+  "std",
+  "builder",
+  "with",
+  "getter",
+  "partial",
+  "enum-str",
+] }
 ctl-fixture.workspace = true
 insta.workspace = true
 kyu-pure = { workspace = true, features = ["std"] }
 rstest.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+trybuild.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["serde", "bok", "newtype-validation", "schemars"]
 
 [lints]
 workspace = true

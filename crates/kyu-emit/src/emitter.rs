@@ -1,31 +1,36 @@
 //! Core Rust 2024 module emitter for structs, aliases, and layouts.
 
+mod resolve;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use kyu_config::{
-    AttrScope, ClosedStructs, Config, FieldIndirection, OpenStructs, RecursiveMode, RustAttr,
-    UnsupportedRule, Visibility, parse_rust_attributes,
+    AttrScope, ClosedStructs, Config, OpenStructs, RustAttr, Visibility, parse_rust_attributes,
 };
-use kyu_ir::{
-    ConstraintRule, Definition, DiagnosticEntry, DiagnosticSeverity, Literal, Scalar, Schema,
-    SchemaId, Shape, StructOpenness, StructShape,
-};
+use kyu_ir::{Definition, DiagnosticEntry, Schema, SchemaId, Shape, StructOpenness, StructShape};
 use proc_macro2::TokenStream;
 use quote::quote;
 
+use self::resolve::{parse_package_attrs, preassign_root_names};
 use crate::{
     EmitError, EmitOutput, EmittedModule,
     cycles::CycleSet,
+    fields::FieldPosition,
     layout::{partition_roots, render_mod_index, render_module},
-    naming::{allocate_unique_name, make_type_ident, to_pascal_case},
+    naming::make_type_ident,
+    preset::{
+        self, EnumDefault, EnumDeriveMode, StructLayout,
+        bok::{self, BokFieldPlan, BokSchemaPlan, DefaultHoist},
+        garde, is_bok, is_garde, is_newtype_validation,
+        newtype::{self, CrossModuleDefault, NewtypeMeta},
+    },
     rust_syntax::{
-        ModuleScope, TraitCaps, UsedImport, bytes_type_tokens, choose_int_name, compute_trait_caps,
-        deprecated_attr_tokens, doc_attr_tokens, list_type_tokens, parse_derive_path, scalar_ident,
-        scoped_vis_tokens, string_type_tokens,
+        ModuleScope, TraitCaps, UsedImport, compute_trait_caps, deprecated_attr_tokens,
+        doc_attr_tokens, scoped_vis_tokens,
     },
 };
 
-const RESERVED_TYPE_NAMES: &[&str] = &[
+pub(super) const RESERVED_TYPE_NAMES: &[&str] = &[
     "Arc",
     "BTreeMap",
     "Box",
@@ -51,9 +56,11 @@ const RESERVED_TYPE_NAMES: &[&str] = &[
 
 /// Emits one or more Rust modules for `schema` according to `config.layout`.
 pub(crate) fn emit_all(schema: &Schema, config: &Config) -> Result<EmitOutput, EmitError> {
+    preset::check_preset_features(config)?;
     let cycles = CycleSet::analyze(schema, config.recursive)?;
     let trait_caps = compute_trait_caps(schema, config);
     let pkg_attr = parse_package_attrs(schema)?;
+    let bok_plan = is_bok(config).then(|| bok::analyze_schema(schema, config, &pkg_attr));
     let (type_names, initial_used) = preassign_root_names(schema)?;
     let mut diagnostics = Vec::new();
 
@@ -65,6 +72,13 @@ pub(crate) fn emit_all(schema: &Schema, config: &Config) -> Result<EmitOutput, E
             root_owners.insert(root_id.clone(), stem.to_owned());
         }
     }
+
+    let (root_validated_newtypes, cross_module_default_newtypes) = if is_newtype_validation(config)
+    {
+        newtype::analyze_schema_newtypes(schema, config, &trait_caps, &root_owners)
+    } else {
+        (BTreeMap::new(), BTreeSet::new())
+    };
 
     let module_scope =
         if groups.len() > 1 { ModuleScope::MultiFile } else { ModuleScope::SingleFile };
@@ -80,14 +94,17 @@ pub(crate) fn emit_all(schema: &Schema, config: &Config) -> Result<EmitOutput, E
             schema,
             config,
             pkg_attr: &pkg_attr,
+            bok_plan: bok_plan.as_ref(),
             cycles: &cycles,
             trait_caps: &trait_caps,
             root_owners: &root_owners,
+            cross_module_default_newtypes: &cross_module_default_newtypes,
             current_module_stem: current_stem,
             module_scope,
             type_names: type_names.clone(),
             used_type_names: initial_used.clone(),
             used_default_fns,
+            validated_newtypes: root_validated_newtypes.clone(),
             emitted_ids: BTreeSet::new(),
             imports: BTreeSet::new(),
             cross_imports: BTreeMap::new(),
@@ -141,26 +158,6 @@ pub(crate) fn emit_all(schema: &Schema, config: &Config) -> Result<EmitOutput, E
     })
 }
 
-/// Derive profile for an emitted Rust enum.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum EnumDeriveMode {
-    /// Unit enum with `Copy` and `#[derive(Serialize, Deserialize)]`.
-    CopyDerived,
-    /// Unit enum with `Copy` and hand-emitted `Serialize`/`Deserialize`.
-    CopyCustomCodec,
-    /// Data-carrying enum with `#[derive(Serialize, Deserialize)]`.
-    OwnedDerived,
-}
-
-/// Whether an emitted Rust enum derives `Default`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum EnumDefault {
-    /// Do not derive `Default`.
-    None,
-    /// Derive `Default` alongside `#[default]` on the marked variant.
-    DeriveDefault,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AliasForm {
     TypeAlias,
@@ -172,14 +169,17 @@ pub(crate) struct ModuleEmitter<'a> {
     pub(crate) schema: &'a Schema,
     pub(crate) config: &'a Config,
     pub(crate) pkg_attr: &'a RustAttr,
+    pub(crate) bok_plan: Option<&'a BokSchemaPlan>,
     pub(crate) cycles: &'a CycleSet,
     pub(crate) trait_caps: &'a BTreeMap<SchemaId, TraitCaps>,
     pub(crate) root_owners: &'a BTreeMap<SchemaId, String>,
+    pub(crate) cross_module_default_newtypes: &'a BTreeSet<SchemaId>,
     pub(crate) current_module_stem: String,
     pub(crate) module_scope: ModuleScope,
     pub(crate) type_names: BTreeMap<SchemaId, String>,
     pub(crate) used_type_names: BTreeSet<String>,
     pub(crate) used_default_fns: BTreeSet<String>,
+    pub(crate) validated_newtypes: BTreeMap<SchemaId, NewtypeMeta>,
     pub(crate) emitted_ids: BTreeSet<SchemaId>,
     pub(crate) imports: BTreeSet<UsedImport>,
     pub(crate) cross_imports: BTreeMap<String, BTreeSet<String>>,
@@ -259,7 +259,15 @@ impl ModuleEmitter<'_> {
                 } else {
                     AliasForm::TypeAlias
                 };
-                self.emit_alias_or_newtype(def, type_name, def_attr, &inner_ty, form, &notes)?;
+                self.emit_alias_or_newtype(
+                    def,
+                    type_name,
+                    def_attr,
+                    &inner_ty,
+                    Some(target),
+                    form,
+                    &notes,
+                )?;
             }
             Shape::Constrained { inner, rules } => {
                 let mut notes = rule_notes;
@@ -271,7 +279,15 @@ impl ModuleEmitter<'_> {
                     &mut notes,
                 )?;
                 let form = if def_attr.newtype { AliasForm::Newtype } else { AliasForm::TypeAlias };
-                self.emit_alias_or_newtype(def, type_name, def_attr, &inner_ty, form, &notes)?;
+                self.emit_alias_or_newtype(
+                    def,
+                    type_name,
+                    def_attr,
+                    &inner_ty,
+                    Some(inner),
+                    form,
+                    &notes,
+                )?;
             }
             Shape::Primitive {
                 scalar: _,
@@ -284,6 +300,16 @@ impl ModuleEmitter<'_> {
             | Shape::Map(_)
             | Shape::Ref { target: _ }
             | Shape::Any => {
+                if is_newtype_validation(self.config)
+                    && self.try_emit_named_validated_newtype(
+                        def,
+                        type_name,
+                        def_attr,
+                        &rule_notes,
+                    )?
+                {
+                    return Ok(());
+                }
                 let mut notes = rule_notes;
                 let inner_ty = self.shape_to_type_expr(
                     &def.id,
@@ -292,10 +318,105 @@ impl ModuleEmitter<'_> {
                     &mut notes,
                 )?;
                 let form = if def_attr.newtype { AliasForm::Newtype } else { AliasForm::TypeAlias };
-                self.emit_alias_or_newtype(def, type_name, def_attr, &inner_ty, form, &notes)?;
+                let inner_id = Some(alias_inner_id(def));
+                self.emit_alias_or_newtype(
+                    def, type_name, def_attr, &inner_ty, inner_id, form, &notes,
+                )?;
             }
         }
         Ok(())
+    }
+
+    fn try_emit_named_validated_newtype(
+        &mut self,
+        def: &Definition,
+        type_name: &str,
+        def_attr: &RustAttr,
+        rule_notes: &[String],
+    ) -> Result<bool, EmitError> {
+        let vis = self.item_vis_tokens(def_attr);
+        let mut docs_lines = def.docs.clone();
+        docs_lines.extend(rule_notes.iter().cloned());
+
+        let cross_default = if self.cross_module_default_newtypes.contains(&def.id) {
+            CrossModuleDefault::SuperDefaultCtor
+        } else {
+            CrossModuleDefault::PrivateOnly
+        };
+        let emitted = match &def.shape {
+            Shape::Primitive {
+                scalar: _,
+                numeric_bounds: _,
+                string_rules: _,
+            } => newtype::maybe_emit_newtype(
+                def,
+                &def.shape,
+                type_name,
+                &vis,
+                &docs_lines,
+                cross_default,
+                self.config,
+                &mut self.imports,
+            )?,
+            Shape::List(list) => {
+                if list.rules.min_len.is_none()
+                    && list.rules.max_len.is_none()
+                    && !list.rules.unique
+                {
+                    return Ok(false);
+                }
+                let mut elem_notes = Vec::new();
+                let elem_ty = self.resolve_type_expr(
+                    &def.id,
+                    &list.element,
+                    &format!("{type_name}Item"),
+                    &mut elem_notes,
+                )?;
+                docs_lines.extend(elem_notes);
+                let elem_caps = self
+                    .trait_caps
+                    .get(&list.element)
+                    .copied()
+                    .unwrap_or(TraitCaps {
+                        eq: false,
+                        hash: false,
+                        default: false,
+                    });
+                newtype::emit_validated_list_newtype(
+                    def,
+                    &list.rules,
+                    &elem_ty,
+                    elem_caps,
+                    type_name,
+                    &vis,
+                    &docs_lines,
+                    cross_default,
+                    self.config,
+                    &mut self.imports,
+                )?
+            }
+            Shape::Literal { literal: _ }
+            | Shape::Struct(_)
+            | Shape::Tuple(_)
+            | Shape::Map(_)
+            | Shape::Disjunction(_)
+            | Shape::Alias {
+                target: _,
+                newtype: _,
+            }
+            | Shape::Ref { target: _ }
+            | Shape::Any
+            | Shape::Constrained { inner: _, rules: _ } => None,
+        };
+
+        let Some(validated) = emitted else {
+            return Ok(false);
+        };
+        let _ = self.handle_unmapped_rules(def, &validated.unmapped_rules)?;
+        self.validated_newtypes
+            .insert(def.id.clone(), validated.meta);
+        self.declarations.extend(validated.declarations);
+        Ok(true)
     }
 
     fn emit_struct(
@@ -323,23 +444,51 @@ impl ModuleEmitter<'_> {
         );
         let deprecated = deprecated_attr_tokens(def.deprecated.as_deref());
 
-        let mut field_tokens = Vec::with_capacity(st.fields.len() + 1);
+        let mut prepared_fields = Vec::with_capacity(st.fields.len() + 1);
         let mut used_field_names = BTreeSet::new();
         for field in &st.fields {
-            if let Some(tokens) =
-                self.emit_struct_field(def, type_name, field, Some(&vis), &mut used_field_names)?
-            {
-                field_tokens.push(tokens);
+            if let Some(prepared) = self.prepare_struct_field(
+                def,
+                type_name,
+                field,
+                Some(&vis),
+                FieldPosition::Struct,
+                &mut used_field_names,
+            )? {
+                prepared_fields.push(prepared);
             }
         }
 
-        if let Some(extra_field) =
-            self.emit_open_or_pattern_field(def, st, type_name, &vis, &mut used_field_names)?
-        {
-            field_tokens.push(extra_field);
+        if let Some(extra_field) = self.prepare_open_or_pattern_field(
+            def,
+            st,
+            type_name,
+            &vis,
+            FieldPosition::Struct,
+            &mut used_field_names,
+        )? {
+            prepared_fields.push(extra_field);
         }
 
-        let derives = self.struct_derives(def, def_attr)?;
+        let caps = self.def_trait_caps(&def.id);
+        let (bok_container, hoist) = if is_bok(self.config)
+            && let Some(schema_plan) = self.bok_plan
+        {
+            let plans: Vec<&BokFieldPlan> = prepared_fields
+                .iter()
+                .filter_map(|field| field.bok_plan())
+                .collect();
+            bok::build_struct_container_attr(&def.id, caps, schema_plan, &plans)
+        } else {
+            (quote! {}, DefaultHoist::PerField)
+        };
+
+        let field_tokens: Vec<TokenStream> = prepared_fields
+            .into_iter()
+            .map(|field| field.into_tokens(hoist))
+            .collect();
+
+        let derives = self.struct_derives(def, def_attr, StructLayout::Named)?;
         let serde_attr = if cfg!(feature = "serde")
             && matches!(st.openness, StructOpenness::Closed)
             && matches!(self.config.closed_structs, ClosedStructs::Deny)
@@ -354,6 +503,7 @@ impl ModuleEmitter<'_> {
             #docs
             #deprecated
             #derives
+            #bok_container
             #serde_attr
             #non_exhaustive
             #vis struct #ident {
@@ -363,12 +513,17 @@ impl ModuleEmitter<'_> {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "alias/newtype emitter passes definition metadata, target id, and doc notes"
+    )]
     fn emit_alias_or_newtype(
         &mut self,
         def: &Definition,
         type_name: &str,
         def_attr: &RustAttr,
         inner_ty: &TokenStream,
+        inner_id: Option<&SchemaId>,
         form: AliasForm,
         rule_notes: &[String],
     ) -> Result<(), EmitError> {
@@ -376,29 +531,51 @@ impl ModuleEmitter<'_> {
         let vis = self.item_vis_tokens(def_attr);
         let mut docs_lines = def.docs.clone();
         docs_lines.extend(rule_notes.iter().cloned());
-        let docs = doc_attr_tokens(
-            &docs_lines,
-            &format!("Generated `{}` type.", def.cue_path),
-            self.config,
-        );
         let deprecated = deprecated_attr_tokens(def.deprecated.as_deref());
         match form {
             AliasForm::Newtype => {
-                let derives = self.struct_derives(def, def_attr)?;
+                let derives = self.struct_derives(def, def_attr, StructLayout::TupleNewtype)?;
                 let serde_attr = if cfg!(feature = "serde") {
                     quote! { #[serde(transparent)] }
                 } else {
                     quote! {}
                 };
+                let garde_attr = if is_garde(self.config) {
+                    if let Some(target_id) = inner_id {
+                        let mut unmapped = Vec::new();
+                        let attr = garde::target_garde_attr(
+                            self.schema,
+                            self.config,
+                            target_id,
+                            &mut unmapped,
+                        )?;
+                        docs_lines.extend(self.handle_unmapped_rules(def, &unmapped)?);
+                        attr
+                    } else {
+                        quote! { #[garde(skip)] }
+                    }
+                } else {
+                    quote! {}
+                };
+                let docs = doc_attr_tokens(
+                    &docs_lines,
+                    &format!("Generated `{}` type.", def.cue_path),
+                    self.config,
+                );
                 self.declarations.push(quote! {
                     #docs
                     #deprecated
                     #derives
                     #serde_attr
-                    #vis struct #ident(#vis #inner_ty);
+                    #vis struct #ident(#garde_attr #vis #inner_ty);
                 });
             }
             AliasForm::TypeAlias => {
+                let docs = doc_attr_tokens(
+                    &docs_lines,
+                    &format!("Generated `{}` type.", def.cue_path),
+                    self.config,
+                );
                 self.declarations.push(quote! {
                     #docs
                     #deprecated
@@ -409,223 +586,30 @@ impl ModuleEmitter<'_> {
         Ok(())
     }
 
-    pub(crate) fn resolve_type_expr(
-        &mut self,
-        parent_id: &SchemaId,
-        target_id: &SchemaId,
-        hint_name: &str,
-        inline_notes: &mut Vec<String>,
-    ) -> Result<TokenStream, EmitError> {
-        if let Some(name) = self.type_names.get(target_id).cloned() {
-            if let Some(owner) = self.root_owners.get(target_id)
-                && *owner != self.current_module_stem
-            {
-                self.cross_imports
-                    .entry(owner.clone())
-                    .or_default()
-                    .insert(name.clone());
-            } else if !self.emitted_ids.contains(target_id) && target_id != parent_id {
-                let _ = self.emit_definition(target_id, Some(&name))?;
-            }
-            let ident = make_type_ident(&name, target_id.as_str(), None)?;
-            return Ok(quote! { #ident });
-        }
-
-        let def =
-            self.schema
-                .definition(target_id)
-                .ok_or_else(|| EmitError::MissingDefinition {
-                    id: target_id.as_str().to_owned(),
-                })?;
-        if matches!(def.shape, Shape::Struct(_) | Shape::Disjunction(_)) {
-            let name = self
-                .emit_definition(target_id, Some(hint_name))?
-                .unwrap_or_else(|| to_pascal_case(hint_name));
-            let ident = make_type_ident(&name, &def.cue_path, def.span.as_ref())?;
-            Ok(quote! { #ident })
-        } else {
-            inline_notes.extend(self.handle_unmapped_rules(def, &def.rules)?);
-            self.shape_to_type_expr(target_id, &def.shape, hint_name, inline_notes)
-        }
-    }
-
-    fn shape_to_type_expr(
-        &mut self,
-        owner_id: &SchemaId,
-        shape: &Shape,
-        hint_name: &str,
-        inline_notes: &mut Vec<String>,
-    ) -> Result<TokenStream, EmitError> {
-        match shape {
-            Shape::Primitive {
-                scalar,
-                numeric_bounds,
-                string_rules: _,
-            } => Ok(self.primitive_type_tokens(*scalar, numeric_bounds.as_ref())),
-            Shape::Literal { literal } => Ok(self.literal_type_tokens(literal)),
-            Shape::List(list) => {
-                let elem = self.resolve_type_expr(
-                    owner_id,
-                    &list.element,
-                    &format!("{hint_name}Item"),
-                    inline_notes,
-                )?;
-                Ok(list_type_tokens(&elem, self.config.list_repr))
-            }
-            Shape::Map(map) => {
-                self.imports.insert(UsedImport::BTreeMap);
-                let key = string_type_tokens(self.config.string_repr, &mut self.imports);
-                let val = self.resolve_type_expr(
-                    owner_id,
-                    &map.entry_schema,
-                    &format!("{hint_name}Entry"),
-                    inline_notes,
-                )?;
-                Ok(quote! { BTreeMap<#key, #val> })
-            }
-            Shape::Tuple(tuple) => {
-                if tuple.tail.is_some() {
-                    self.imports.insert(UsedImport::JsonDynamic);
-                    Ok(list_type_tokens(
-                        &quote! { JsonValue },
-                        self.config.list_repr,
-                    ))
-                } else {
-                    let mut elems = Vec::with_capacity(tuple.elements.len());
-                    for (idx, elem_id) in tuple.elements.iter().enumerate() {
-                        let elem_ty = self.resolve_type_expr(
-                            owner_id,
-                            elem_id,
-                            &format!("{hint_name}Elem{idx}"),
-                            inline_notes,
-                        )?;
-                        elems.push(self.wrap_cyclic_expr(owner_id, elem_id, elem_ty, None));
-                    }
-                    Ok(quote! { (#(#elems,)*) })
-                }
-            }
-            Shape::Ref { target } | Shape::Alias { target, newtype: _ } => {
-                self.resolve_type_expr(owner_id, target, hint_name, inline_notes)
-            }
-            Shape::Constrained { inner, rules } => {
-                if let Some(def) = self.schema.definition(owner_id) {
-                    inline_notes.extend(self.handle_unmapped_rules(def, rules)?);
-                }
-                self.resolve_type_expr(owner_id, inner, hint_name, inline_notes)
-            }
-            Shape::Any => {
-                self.imports.insert(UsedImport::JsonDynamic);
-                Ok(quote! { JsonValue })
-            }
-            Shape::Struct(_) | Shape::Disjunction(_) => {
-                let name = self
-                    .emit_definition(owner_id, Some(hint_name))?
-                    .unwrap_or_else(|| to_pascal_case(hint_name));
-                let ident = make_type_ident(&name, owner_id.as_str(), None)?;
-                Ok(quote! { #ident })
-            }
-        }
-    }
-
-    fn primitive_type_tokens(
-        &mut self,
-        scalar: Scalar,
-        bounds: Option<&kyu_ir::NumericBounds>,
-    ) -> TokenStream {
-        match scalar {
-            Scalar::Null => quote! { () },
-            Scalar::Bool => quote! { bool },
-            Scalar::Int | Scalar::Uint => {
-                let ident = scalar_ident(choose_int_name(scalar, bounds, self.config.int_default));
-                quote! { #ident }
-            }
-            Scalar::Float | Scalar::Number => quote! { f64 },
-            Scalar::String => string_type_tokens(self.config.string_repr, &mut self.imports),
-            Scalar::Bytes => bytes_type_tokens(self.config.bytes_repr),
-        }
-    }
-
-    fn literal_type_tokens(&mut self, literal: &Literal) -> TokenStream {
-        match literal {
-            Literal::Null => quote! { () },
-            Literal::Bool { flag: _ } => quote! { bool },
-            Literal::Int { number: _ } => {
-                let ident =
-                    scalar_ident(choose_int_name(Scalar::Int, None, self.config.int_default));
-                quote! { #ident }
-            }
-            Literal::Uint { number: _ } => {
-                let ident =
-                    scalar_ident(choose_int_name(Scalar::Uint, None, self.config.int_default));
-                quote! { #ident }
-            }
-            Literal::Float { decimal: _ } => quote! { f64 },
-            Literal::String { text: _ } => {
-                string_type_tokens(self.config.string_repr, &mut self.imports)
-            }
-            Literal::Bytes { bytes: _ } => bytes_type_tokens(self.config.bytes_repr),
-        }
-    }
-
-    pub(crate) fn effective_indirection(
-        &self,
-        from: &SchemaId,
-        to: &SchemaId,
-        explicit: Option<FieldIndirection>,
-    ) -> Option<FieldIndirection> {
-        match explicit {
-            Some(FieldIndirection::Box) => Some(FieldIndirection::Box),
-            Some(FieldIndirection::Arc) => Some(FieldIndirection::Arc),
-            None if self.cycles.is_cyclic_edge(from, to) => match self.config.recursive {
-                RecursiveMode::Box => Some(FieldIndirection::Box),
-                RecursiveMode::Arc => Some(FieldIndirection::Arc),
-                RecursiveMode::Error => None,
-            },
-            None => None,
-        }
-    }
-
-    pub(crate) fn wrap_cyclic_expr(
-        &mut self,
-        from: &SchemaId,
-        to: &SchemaId,
-        ty: TokenStream,
-        explicit: Option<FieldIndirection>,
-    ) -> TokenStream {
-        match self.effective_indirection(from, to, explicit) {
-            Some(FieldIndirection::Box) => quote! { Box<#ty> },
-            Some(FieldIndirection::Arc) => {
-                self.imports.insert(UsedImport::Arc);
-                quote! { Arc<#ty> }
-            }
-            None => ty,
-        }
+    fn def_trait_caps(&self, id: &SchemaId) -> TraitCaps {
+        self.trait_caps.get(id).copied().unwrap_or(TraitCaps {
+            eq: false,
+            hash: false,
+            default: false,
+        })
     }
 
     fn struct_derives(
         &mut self,
         def: &Definition,
         def_attr: &RustAttr,
+        layout: StructLayout,
     ) -> Result<TokenStream, EmitError> {
-        let caps = self.trait_caps.get(&def.id).copied().unwrap_or(TraitCaps {
-            eq: false,
-            hash: false,
-            default: false,
-        });
-        let mut derives = vec![quote! { Clone }, quote! { Debug }, quote! { PartialEq }];
-        if caps.eq {
-            derives.push(quote! { Eq });
-        }
-        if caps.hash {
-            derives.push(quote! { Hash });
-        }
-        if cfg!(feature = "serde") {
-            self.imports.insert(UsedImport::Serde);
-            derives.push(quote! { Serialize });
-            derives.push(quote! { Deserialize });
-        }
-        self.append_extra_derives(def, def_attr, &mut derives)?;
-        Ok(quote! { #[derive(#(#derives),*)] })
+        let caps = self.def_trait_caps(&def.id);
+        preset::struct_derives(
+            def,
+            def_attr,
+            self.pkg_attr,
+            caps,
+            layout,
+            self.config,
+            &mut self.imports,
+        )
     }
 
     pub(crate) fn enum_derives(
@@ -635,148 +619,39 @@ impl ModuleEmitter<'_> {
         mode: EnumDeriveMode,
         default_derive: EnumDefault,
     ) -> Result<TokenStream, EmitError> {
-        let caps = self.trait_caps.get(&def.id).copied().unwrap_or(TraitCaps {
-            eq: false,
-            hash: false,
-            default: false,
-        });
-        let is_copy = matches!(
+        let caps = self.def_trait_caps(&def.id);
+        preset::enum_derives(
+            def,
+            def_attr,
+            self.pkg_attr,
+            caps,
             mode,
-            EnumDeriveMode::CopyDerived | EnumDeriveMode::CopyCustomCodec
-        );
-        let derive_serde = matches!(
-            mode,
-            EnumDeriveMode::CopyDerived | EnumDeriveMode::OwnedDerived
-        );
-        let mut derives = vec![quote! { Clone }];
-        if is_copy {
-            derives.push(quote! { Copy });
-        }
-        derives.push(quote! { Debug });
-        if matches!(default_derive, EnumDefault::DeriveDefault) {
-            derives.push(quote! { Default });
-        }
-        derives.push(quote! { PartialEq });
-        if caps.eq {
-            derives.push(quote! { Eq });
-        }
-        if caps.hash {
-            derives.push(quote! { Hash });
-        }
-        if derive_serde && cfg!(feature = "serde") {
-            self.imports.insert(UsedImport::Serde);
-            derives.push(quote! { Serialize });
-            derives.push(quote! { Deserialize });
-        }
-        self.append_extra_derives(def, def_attr, &mut derives)?;
-        Ok(quote! { #[derive(#(#derives),*)] })
-    }
-
-    fn append_extra_derives(
-        &self,
-        def: &Definition,
-        def_attr: &RustAttr,
-        out: &mut Vec<TokenStream>,
-    ) -> Result<(), EmitError> {
-        let mut seen: BTreeSet<String> = out.iter().map(ToString::to_string).collect();
-        for raw in self
-            .config
-            .extra_derives
-            .iter()
-            .chain(self.pkg_attr.derives.iter())
-            .chain(def_attr.derives.iter())
-        {
-            if seen.insert(raw.clone()) {
-                out.push(parse_derive_path(raw, &def.cue_path, def.span.as_ref())?);
-            }
-        }
-        Ok(())
-    }
-
-    pub(crate) fn handle_unmapped_rules(
-        &mut self,
-        def: &Definition,
-        rules: &[ConstraintRule],
-    ) -> Result<Vec<String>, EmitError> {
-        let mut doc_notes = Vec::new();
-        for rule in rules {
-            let rendered = format_constraint_rule(rule);
-            match self.config.unsupported_rule {
-                UnsupportedRule::Error => {
-                    return Err(EmitError::unsupported_rule(def, &rendered));
-                }
-                UnsupportedRule::Warn => {
-                    self.diagnostics.push(DiagnosticEntry {
-                        code: String::from("kyu.emit.unsupported_rule"),
-                        severity: DiagnosticSeverity::Warning,
-                        message: format!("unmapped `CUE` rule `{rendered}` on `{}`", def.cue_path),
-                        span: def.span.clone(),
-                        hint: Some(String::from(
-                            r#"set `unsupported_rule = "comment"` to document unmapped rules in rustdoc"#,
-                        )),
-                    });
-                }
-                UnsupportedRule::Comment => {
-                    doc_notes.push(format!("Unmapped `CUE` rule: `{rendered}`."));
-                }
-            }
-        }
-        Ok(doc_notes)
-    }
-
-    fn resolve_def_name(
-        &mut self,
-        def: &Definition,
-        def_attr: &RustAttr,
-        hint_name: Option<&str>,
-    ) -> String {
-        if let Some(existing) = self.type_names.get(&def.id) {
-            return existing.clone();
-        }
-        let base = def_attr
-            .name
-            .clone()
-            .or_else(|| hint_name.map(ToOwned::to_owned))
-            .unwrap_or_else(|| to_pascal_case(&def.rust_stem));
-        let unique = allocate_unique_name(&base, &mut self.used_type_names);
-        self.type_names.insert(def.id.clone(), unique.clone());
-        unique
+            default_derive,
+            self.config,
+            &mut self.imports,
+        )
     }
 }
 
-fn format_constraint_rule(rule: &ConstraintRule) -> String {
-    match rule {
-        ConstraintRule::MinFields { count } => format!("struct.MinFields({count})"),
-        ConstraintRule::MaxFields { count } => format!("struct.MaxFields({count})"),
-        ConstraintRule::RawExpr { expr } => expr.clone(),
+const fn alias_inner_id(def: &Definition) -> &SchemaId {
+    match &def.shape {
+        Shape::Ref { target } => target,
+        Shape::Primitive {
+            scalar: _,
+            numeric_bounds: _,
+            string_rules: _,
+        }
+        | Shape::Literal { literal: _ }
+        | Shape::Struct(_)
+        | Shape::List(_)
+        | Shape::Tuple(_)
+        | Shape::Map(_)
+        | Shape::Disjunction(_)
+        | Shape::Alias {
+            target: _,
+            newtype: _,
+        }
+        | Shape::Any
+        | Shape::Constrained { inner: _, rules: _ } => &def.id,
     }
-}
-
-fn parse_package_attrs(schema: &Schema) -> Result<RustAttr, EmitError> {
-    let Some(pkg) = schema.packages.first() else {
-        return Ok(RustAttr::default());
-    };
-    parse_rust_attributes(AttrScope::Package, &pkg.attributes).map_err(EmitError::from)
-}
-
-fn preassign_root_names(
-    schema: &Schema,
-) -> Result<(BTreeMap<SchemaId, String>, BTreeSet<String>), EmitError> {
-    let mut map = BTreeMap::new();
-    let mut used: BTreeSet<String> = RESERVED_TYPE_NAMES
-        .iter()
-        .map(|name| (*name).to_owned())
-        .collect();
-    for root_id in &schema.roots {
-        let Some(def) = schema.definition(root_id) else {
-            continue;
-        };
-        let def_attr = parse_rust_attributes(AttrScope::Definition, &def.attributes)?;
-        let base = def_attr
-            .name
-            .unwrap_or_else(|| to_pascal_case(&def.rust_stem));
-        let unique = allocate_unique_name(&base, &mut used);
-        map.insert(root_id.clone(), unique);
-    }
-    Ok((map, used))
 }

@@ -18,8 +18,14 @@ use crate::EmitError;
 /// Minimal standard and crate imports tracked per emitted file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum UsedImport {
+    /// `core::fmt`
+    Fmt,
+    /// `std::borrow`
+    Borrow,
     /// `std::collections::BTreeMap`
     BTreeMap,
+    /// `std::error`
+    StdError,
     /// `std::sync::Arc`
     Arc,
     /// `serde::{Deserialize, Serialize}`

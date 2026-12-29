@@ -115,7 +115,6 @@ fn generator_builder_options_and_error_paths() {
         .config(Config::default())
         .backend(Backend::Pure)
         .layout(Layout::SingleFile)
-        .schemars()
         .build();
     generator
         .sync(Mode::Write)
@@ -123,6 +122,21 @@ fn generator_builder_options_and_error_paths() {
     generator
         .sync(Mode::Check)
         .expect("configured builder check should pass");
+
+    let schemars_res = Generator::builder()
+        .root(root.path())
+        .schema("schemas/service.cue")
+        .out_dir("out/schemars")
+        .schemars()
+        .sync(Mode::Write);
+    if cfg!(feature = "schemars") {
+        schemars_res.expect("schemars feature enabled should emit cleanly");
+    } else if let Err(err) = schemars_res {
+        // Standalone `cargo test -p kyu` compiles `kyu-emit` without
+        // `schemars`, while unified workspace test runs activate
+        // `kyu-emit/schemars` via `kyu-cli`.
+        assert_eq!(err.code(), "kyu.emit.feature_disabled");
+    }
 
     let dir_err = Generator::builder()
         .root(root.path())
@@ -239,4 +253,37 @@ fn separate_generators_sharing_out_dir_preserve_each_other() {
         .out_dir("out/generated")
         .sync(Mode::Check)
         .expect("beta check must not treat alpha.rs as stale");
+}
+
+#[rstest]
+fn provenance_prunes_own_orphans_without_touching_sibling_targets() {
+    let tree = fixtures!("codegen_stale_extra");
+    let suite = suite!();
+    let root = suite.scenario("codegen_provenance").seed(&tree);
+
+    Generator::builder()
+        .root(root.path())
+        .schema("schemas/service.cue")
+        .out_dir("out/generated")
+        .sync(Mode::Write)
+        .expect("single generator must prune its own stale_old.rs");
+    assert!(!root.path().join("out/generated/stale_old.rs").exists());
+    assert!(root.path().join("out/generated/hand_written.rs").exists());
+
+    let shared = fixtures!("codegen_shared_dir");
+    let shared_root = suite.scenario("codegen_sync_and_gen").seed(&shared);
+    Generator::builder()
+        .root(shared_root.path())
+        .schema("schemas/beta.cue")
+        .out_dir("out/generated")
+        .sync(Mode::Write)
+        .expect("standalone beta generator should write beta.rs");
+    Generator::builder()
+        .root(shared_root.path())
+        .schema("schemas/alpha.cue")
+        .out_dir("out/generated")
+        .sync(Mode::Write)
+        .expect("alpha generator must preserve beta.rs from a different schema");
+    assert!(shared_root.path().join("out/generated/alpha.rs").exists());
+    assert!(shared_root.path().join("out/generated/beta.rs").exists());
 }

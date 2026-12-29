@@ -162,12 +162,18 @@ impl Generator {
             self.package.as_deref(),
             Some(self.config.backend),
         )?;
-        let emitted = emit(&schema, &self.config)?;
+        let emitted_config = with_provenance_header(&self.config, &self.schema);
+        let emitted = emit(&schema, &emitted_config)?;
         let mut diagnostics = schema.diagnostics;
         diagnostics.extend(emitted.diagnostics);
 
-        let plan = vec![(out_dir, emitted.modules)];
-        let files = apply_plan(&plan, &self.config, mode, StaleFiles::Keep)?;
+        let marker = generated_header_marker(&emitted_config);
+        let plan = vec![TargetPlan {
+            out_dir,
+            modules: emitted.modules,
+            marker,
+        }];
+        let files = apply_plan(&plan, mode)?;
         Ok(SyncReport { files, diagnostics })
     }
 }
@@ -346,24 +352,24 @@ pub fn sync_from_root_report(root: impl AsRef<Path>, mode: Mode) -> Result<SyncR
     let mut plan = Vec::with_capacity(targets.len());
     let mut diagnostics = Vec::new();
     for target in targets {
-        let (out_dir, modules) = plan_configured_target(
+        let planned = plan_configured_target(
             root,
             target,
             &discovered.config,
             discovered.explicit_backend,
             &mut diagnostics,
         )?;
-        plan.push((out_dir, modules));
+        plan.push(planned);
     }
 
-    let files = apply_plan(&plan, &discovered.config, mode, StaleFiles::Prune)?;
+    let files = apply_plan(&plan, mode)?;
     Ok(SyncReport { files, diagnostics })
 }
 
-#[derive(Clone, Copy)]
-enum StaleFiles {
-    Keep,
-    Prune,
+struct TargetPlan {
+    out_dir: PathBuf,
+    modules: Vec<EmittedModule>,
+    marker: Option<String>,
 }
 
 fn plan_configured_target(
@@ -372,53 +378,51 @@ fn plan_configured_target(
     config: &Config,
     explicit_backend: Option<Backend>,
     diagnostics: &mut Vec<DiagnosticEntry>,
-) -> Result<(PathBuf, Vec<EmittedModule>), Error> {
+) -> Result<TargetPlan, Error> {
     let schema_path = resolve_under_root(root, Path::new(&target.schema))?;
     let out_dir = resolve_under_root(root, Path::new(&target.out_dir))?;
     let schema = load_schema(&schema_path, target.package.as_deref(), explicit_backend)?;
-    let emitted = emit(&schema, config)?;
+    let emitted_config = with_provenance_header(config, Path::new(&target.schema));
+    let emitted = emit(&schema, &emitted_config)?;
     diagnostics.extend(schema.diagnostics);
     diagnostics.extend(emitted.diagnostics);
-    Ok((out_dir, emitted.modules))
+    Ok(TargetPlan {
+        out_dir,
+        modules: emitted.modules,
+        marker: generated_header_marker(&emitted_config),
+    })
 }
 
-fn apply_plan(
-    plan: &[(PathBuf, Vec<EmittedModule>)],
-    config: &Config,
-    mode: Mode,
-    stale_files: StaleFiles,
-) -> Result<Vec<PathBuf>, Error> {
+fn apply_plan(plan: &[TargetPlan], mode: Mode) -> Result<Vec<PathBuf>, Error> {
     let mut seen_outputs = BTreeSet::new();
-    let mut expected_by_dir: BTreeMap<PathBuf, BTreeSet<PathBuf>> = BTreeMap::new();
+    let mut expected_by_owner: BTreeMap<(PathBuf, String), BTreeSet<PathBuf>> = BTreeMap::new();
     let mut files = Vec::new();
 
-    for (out_dir, modules) in plan {
-        for module in modules {
-            let dest = out_dir.join(&module.path);
+    for target in plan {
+        for module in &target.modules {
+            let dest = target.out_dir.join(&module.path);
             if !seen_outputs.insert(dest.clone()) {
                 return Err(Error::InvalidTarget {
                     detail: format!("multiple targets write to `{}`", dest.display()),
                 });
             }
-            expected_by_dir
-                .entry(out_dir.clone())
-                .or_default()
-                .insert(dest.clone());
+            if let Some(ref marker) = target.marker {
+                expected_by_owner
+                    .entry((target.out_dir.clone(), marker.clone()))
+                    .or_default()
+                    .insert(dest.clone());
+            }
             files.push(dest);
         }
     }
 
     let mut drifted = Vec::new();
-    for (out_dir, modules) in plan {
-        apply_modules(out_dir, modules, mode, &mut drifted)?;
+    for target in plan {
+        apply_modules(&target.out_dir, &target.modules, mode, &mut drifted)?;
     }
 
-    if matches!(stale_files, StaleFiles::Prune)
-        && let Some(marker) = generated_header_marker(config)
-    {
-        for (out_dir, expected) in &expected_by_dir {
-            reconcile_stale_files(out_dir, expected, &marker, mode, &mut drifted)?;
-        }
+    for ((out_dir, marker), expected) in &expected_by_owner {
+        reconcile_stale_files(out_dir, expected, marker, mode, &mut drifted)?;
     }
 
     drifted
@@ -518,6 +522,27 @@ fn reconcile_stale_files(
         }
     }
     Ok(())
+}
+
+fn with_provenance_header(config: &Config, schema_rel: &Path) -> Config {
+    if !config.header.is_empty() {
+        return config.clone();
+    }
+    let normalized: String = schema_rel
+        .components()
+        .filter_map(|comp| match comp {
+            Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+            Component::CurDir
+            | Component::ParentDir
+            | Component::RootDir
+            | Component::Prefix(_) => None,
+        })
+        .collect::<Vec<_>>()
+        .join("/");
+    config.clone().with_header(vec![
+        format!("// @generated by kyu from {normalized}."),
+        String::from("// Do not edit by hand."),
+    ])
 }
 
 fn generated_header_marker(config: &Config) -> Option<String> {

@@ -58,7 +58,7 @@ fn valid_fixture_file_expands_with_include_bytes_anchor_and_options() {
     let suite = suite!();
     let root = suite.scenario("valid_fixture").seed(&tree);
     let rendered = expand_cue_include_in(
-        quote! { file = "service.cue", preset = bok, validation = newtype },
+        quote! { file = "service.cue", preset = serde, validation = none },
         root.path(),
     )
     .to_string();
@@ -66,6 +66,24 @@ fn valid_fixture_file_expands_with_include_bytes_anchor_and_options() {
     settings.add_filter(&regex_escape(&root.path().display().to_string()), "<ROOT>");
     settings.bind(|| {
         assert_snapshot!("valid_fixture_expansion", rendered);
+    });
+}
+
+#[rstest]
+#[cfg(all(feature = "bok", feature = "newtype-validation"))]
+fn valid_fixture_file_expands_bok_and_newtype_presets() {
+    let tree = fixtures!("basic");
+    let suite = suite!();
+    let root = suite.scenario("valid_fixture_bok").seed(&tree);
+    let rendered = expand_cue_include_in(
+        quote! { file = "service.cue", preset = bok, validation = newtype },
+        root.path(),
+    )
+    .to_string();
+    let mut settings = Settings::clone_current();
+    settings.add_filter(&regex_escape(&root.path().display().to_string()), "<ROOT>");
+    settings.bind(|| {
+        assert_snapshot!("valid_fixture_bok_expansion", rendered);
     });
 }
 

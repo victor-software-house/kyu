@@ -176,7 +176,7 @@ fn parse_ident(name: &str, path: &str, span: Option<&SourceSpan>) -> Result<Iden
     })
 }
 
-fn split_words(raw: &str) -> Vec<String> {
+pub(crate) fn split_words(raw: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut current = String::new();
     let chars: Vec<char> = raw.chars().collect();

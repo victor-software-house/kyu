@@ -1,0 +1,15 @@
+error[E0277]: required builder field `Proxy` was not set
+  --> tests/ui/fail/missing_required_nullable.rs:14:10
+   |
+14 |         .build();
+   |          ^^^^^ set `Proxy` before finishing this builder
+   |
+   = help: the trait `AssignedSlot<Proxy>` is not implemented for `Unset`
+note: required by a bound in `ServiceConfigBuilder::<__BokState>::build`
+  --> tests/ui/fail/../generated/bok_service.rs
+   |
+   |     bok::Builder,
+   |     ^^^^^^^^^^^^ required by this bound in `ServiceConfigBuilder::<__BokState>::build`
+...
+   | pub struct ServiceConfig {
+   = note: this error originates in the derive macro `bok::Builder` (in Nightly builds, run with -Z macro-backtrace for more info)

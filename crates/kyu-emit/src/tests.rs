@@ -13,6 +13,8 @@ use rstest::{Context, rstest};
 
 use super::*;
 
+mod presets;
+
 fn read_fixture(scenario: &str, name: &str) -> String {
     let tree = fixtures!("schemas");
     let suite = suite!();
