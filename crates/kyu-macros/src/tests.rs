@@ -6,7 +6,7 @@ use super::*;
 
 #[rstest]
 #[case::empty("empty", quote! {})]
-#[case::unknown_key("unknown_key", quote! { preset = "bok" })]
+#[case::unknown_key("unknown_key", quote! { bogus = "x" })]
 #[case::duplicate_file("duplicate_file", quote! { file = "a.cue", file = "b.cue" })]
 #[case::parent_escape("parent_escape", quote! { file = "../escape.cue" })]
 fn invalid_invocations_emit_compile_error(#[case] name: &str, #[case] input: TokenStream2) {
@@ -41,11 +41,27 @@ fn invalid_cue_file_emits_compile_error() {
 }
 
 #[rstest]
-fn valid_fixture_file_expands_with_include_bytes_anchor() {
+fn empty_cue_file_emits_compile_error() {
+    let tree = fixtures!("empty");
+    let suite = suite!();
+    let root = suite.scenario("empty_cue").seed(&tree);
+    let rendered = expand_cue_include_in(quote! { file = "empty.cue" }, root.path()).to_string();
+    assert_snapshot!(
+        rendered,
+        @r#":: core :: compile_error ! { "`empty.cue`: source file contains no definitions" }"#
+    );
+}
+
+#[rstest]
+fn valid_fixture_file_expands_with_include_bytes_anchor_and_options() {
     let tree = fixtures!("basic");
     let suite = suite!();
     let root = suite.scenario("valid_fixture").seed(&tree);
-    let rendered = expand_cue_include_in(quote! { file = "service.cue" }, root.path()).to_string();
+    let rendered = expand_cue_include_in(
+        quote! { file = "service.cue", preset = bok, validation = newtype },
+        root.path(),
+    )
+    .to_string();
     let mut settings = Settings::clone_current();
     settings.add_filter(&regex_escape(&root.path().display().to_string()), "<ROOT>");
     settings.bind(|| {

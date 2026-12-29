@@ -24,22 +24,24 @@
 
 /// Command-line argument definitions.
 pub mod cli;
+mod config;
 /// Progressive `SKILL.md` declaration and command metadata.
 pub mod skill;
 
 use std::{
-    fs,
+    env, fs,
     io::{self, ErrorKind},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
-use cli::{Cli, Command};
+use cli::{CheckArgs, Cli, Command, GenerateArgs};
+use config::load_config;
 use ctl_core::{
     App,
     prelude::{Document, Present, doc},
     shell::{self, Script},
 };
-use kyu_config::{Backend, Config, ConfigError};
+use kyu_config::{Backend, Config, ConfigError, DecodedConfig};
 use kyu_emit::emit_schema;
 #[cfg(any(feature = "pure", feature = "go"))]
 use kyu_extract::Extractor as _;
@@ -48,7 +50,7 @@ use kyu_extract::GoExtractor;
 #[cfg(feature = "pure")]
 use kyu_extract::PureExtractor;
 use kyu_extract::{ExtractError, ExtractRequest};
-use kyu_ir::Schema;
+use kyu_ir::{DiagnosticEntry, Schema};
 use serde::Serialize;
 use thiserror::Error;
 
@@ -73,8 +75,8 @@ pub enum CliError {
         #[source]
         source: io::Error,
     },
-    /// Required `--schema` path was omitted.
-    #[error("no schema given; pass `--schema <PATH>`")]
+    /// Required `--schema` path (or `[[targets]]`) was omitted.
+    #[error("no schema given; pass `--schema <PATH>` or configure `[[targets]]`")]
     MissingSchema,
     /// Required `--out` path was omitted.
     #[error("no output path given; pass `--out <PATH>`")]
@@ -115,6 +117,9 @@ pub struct SummaryReport {
     pub ir_version: u32,
     /// Number of emitted output bytes.
     pub bytes: usize,
+    /// Non-fatal diagnostics recorded during schema extraction.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<DiagnosticEntry>,
 }
 
 impl Present for SummaryReport {
@@ -123,10 +128,20 @@ impl Present for SummaryReport {
         let output = &self.output;
         let ir_version = self.ir_version.to_string();
         let bytes = self.bytes.to_string();
+        let diagnostics = &self.diagnostics;
         doc! {
             p {
                 code("kyu") " " strong(verb) " " code(output)
                 " (ir_version=" code(ir_version) ", " code(bytes) " bytes)"
+            }
+            @if !diagnostics.is_empty() {
+                ul {
+                    @for diag in diagnostics {
+                        li {
+                            code(&diag.code) ": " (diag.message.as_str())
+                        }
+                    }
+                }
             }
         }
     }
@@ -184,100 +199,145 @@ pub fn app() -> App<Cli> {
         })
 }
 
-/// Executes a parsed [`Cli`] command and returns its structured [`Report`].
+/// Executes a parsed [`Cli`] command in the current working directory.
 ///
 /// # Errors
 ///
-/// Returns an error if loading `--config`, reading inputs, extracting `CUE`,
-/// emitting Rust, writing or comparing `--out`, or generating completions
+/// Returns an error if config discovery, reading inputs, extracting `CUE`,
+/// emitting Rust, writing or comparing outputs, or generating completions
 /// fails.
 pub fn execute(cli: Cli) -> anyhow::Result<Report> {
+    let cwd = env::current_dir().map_err(|source| CliError::ReadFile {
+        path: String::from("."),
+        source,
+    })?;
+    execute_in(cli, &cwd)
+}
+
+/// Executes a parsed [`Cli`] command with `base_dir` for config discovery and
+/// relative target paths.
+///
+/// # Errors
+///
+/// Returns an error if config discovery, reading inputs, extracting `CUE`,
+/// emitting Rust, writing or comparing outputs, or generating completions
+/// fails.
+pub fn execute_in(cli: Cli, base_dir: &Path) -> anyhow::Result<Report> {
     match cli.command {
         Command::Generate(args) => {
-            let config = load_config(cli.config.as_deref())?;
-            let schema = load_schema(args.schema.as_deref(), config.backend)?;
-            let out_path = args.out.as_deref().ok_or(CliError::MissingOutput)?;
-            let emitted = emit_schema(&schema, &config).map_err(CliError::from)?;
-            write_output(out_path, &emitted.source)?;
-            Ok(Report::Summary(SummaryReport {
-                command: "generate",
-                output: out_path.display().to_string(),
-                ir_version: schema.ir_version,
-                bytes: emitted.source.len(),
-            }))
+            let loaded = load_config(cli.config.as_deref(), base_dir)?;
+            let summary = run_generate(&args, &loaded, base_dir)?;
+            Ok(Report::Summary(summary))
         }
         Command::Check(args) => {
-            let config = load_config(cli.config.as_deref())?;
-            let schema = load_schema(args.schema.as_deref(), config.backend)?;
-            let out_path = args.out.as_deref().ok_or(CliError::MissingOutput)?;
-            let emitted = emit_schema(&schema, &config).map_err(CliError::from)?;
-            verify_output(out_path, &emitted.source)?;
-            Ok(Report::Summary(SummaryReport {
-                command: "check",
-                output: out_path.display().to_string(),
-                ir_version: schema.ir_version,
-                bytes: emitted.source.len(),
-            }))
+            let loaded = load_config(cli.config.as_deref(), base_dir)?;
+            let summary = run_check(&args, &loaded, base_dir)?;
+            Ok(Report::Summary(summary))
         }
         Command::Ir(args) => {
-            let config = load_config(cli.config.as_deref())?;
-            let schema = load_schema(Some(&args.schema), config.backend)?;
+            let loaded = load_config(cli.config.as_deref(), base_dir)?;
+            let schema = load_schema(&args.schema, loaded.explicit_backend)?;
             Ok(Report::Ir(schema))
         }
         Command::Completion(cmd) => Ok(Report::Script(cmd.script("kyu")?)),
     }
 }
 
-fn load_config(path: Option<&Path>) -> Result<Config, CliError> {
-    let Some(path) = path else {
-        return Ok(Config::default());
-    };
-    let raw = fs::read_to_string(path).map_err(|source| CliError::ReadFile {
-        path: path.display().to_string(),
-        source,
-    })?;
-    decode_config(path, &raw)
+#[derive(Clone, Copy)]
+enum TargetOp {
+    Generate,
+    Check,
 }
 
-fn decode_config(path: &Path, raw: &str) -> Result<Config, CliError> {
-    let ext = path
-        .extension()
-        .and_then(|value| value.to_str())
-        .map(str::to_ascii_lowercase);
-    match ext.as_deref() {
-        Some("toml") => kyu_config::from_toml_str(raw).map_err(CliError::from),
-        Some("yaml" | "yml") => decode_yaml_config(path, raw),
-        Some("json") => decode_json_config(path, raw),
-        _ => Err(CliError::UnsupportedConfigFormat {
-            path: path.display().to_string(),
-            detail: "expected `.toml`, `.yaml`, `.yml`, or `.json`",
-        }),
+fn run_generate(
+    args: &GenerateArgs,
+    loaded: &DecodedConfig,
+    base_dir: &Path,
+) -> Result<SummaryReport, CliError> {
+    let pairs = resolve_target_pairs(
+        args.schema.as_deref(),
+        args.out.as_deref(),
+        &loaded.config,
+        base_dir,
+    )?;
+    run_target_pairs(TargetOp::Generate, &pairs, loaded)
+}
+
+fn run_check(
+    args: &CheckArgs,
+    loaded: &DecodedConfig,
+    base_dir: &Path,
+) -> Result<SummaryReport, CliError> {
+    let pairs = resolve_target_pairs(
+        args.schema.as_deref(),
+        args.out.as_deref(),
+        &loaded.config,
+        base_dir,
+    )?;
+    run_target_pairs(TargetOp::Check, &pairs, loaded)
+}
+
+fn resolve_target_pairs(
+    schema: Option<&Path>,
+    out: Option<&Path>,
+    config: &Config,
+    base_dir: &Path,
+) -> Result<Vec<(PathBuf, PathBuf)>, CliError> {
+    match (schema, out) {
+        (Some(schema_path), Some(out_path)) => {
+            Ok(vec![(schema_path.to_path_buf(), out_path.to_path_buf())])
+        }
+        (Some(_), None) => Err(CliError::MissingOutput),
+        (None, None) if !config.targets.is_empty() => Ok(config
+            .targets
+            .iter()
+            .map(|target| {
+                let schema_path = base_dir.join(&target.schema);
+                let stem = schema_path
+                    .file_stem()
+                    .and_then(|value| value.to_str())
+                    .unwrap_or("generated");
+                let out_path = base_dir.join(&target.out_dir).join(format!("{stem}.rs"));
+                (schema_path, out_path)
+            })
+            .collect()),
+        (None, _) => Err(CliError::MissingSchema),
     }
 }
 
-#[cfg(feature = "yaml-config")]
-fn decode_yaml_config(_path: &Path, raw: &str) -> Result<Config, CliError> {
-    kyu_config::from_yaml_str(raw).map_err(CliError::from)
-}
+fn run_target_pairs(
+    op: TargetOp,
+    pairs: &[(PathBuf, PathBuf)],
+    loaded: &DecodedConfig,
+) -> Result<SummaryReport, CliError> {
+    let mut total_bytes = 0usize;
+    let mut ir_version = kyu_ir::IR_VERSION;
+    let mut diagnostics = Vec::new();
+    let mut last_output = String::new();
 
-#[cfg(not(feature = "yaml-config"))]
-fn decode_yaml_config(path: &Path, _raw: &str) -> Result<Config, CliError> {
-    Err(CliError::UnsupportedConfigFormat {
-        path: path.display().to_string(),
-        detail: "enable the `yaml-config` feature",
-    })
-}
+    for (schema_path, out_path) in pairs {
+        let schema = load_schema(schema_path, loaded.explicit_backend)?;
+        ir_version = schema.ir_version;
+        let emitted = emit_schema(&schema, &loaded.config)?;
+        match op {
+            TargetOp::Generate => write_output(out_path, &emitted.source)?,
+            TargetOp::Check => verify_output(out_path, &emitted.source)?,
+        }
+        total_bytes = total_bytes.saturating_add(emitted.source.len());
+        diagnostics.extend(schema.diagnostics);
+        last_output = out_path.display().to_string();
+    }
 
-#[cfg(feature = "json-config")]
-fn decode_json_config(_path: &Path, raw: &str) -> Result<Config, CliError> {
-    kyu_config::from_json_str(raw).map_err(CliError::from)
-}
-
-#[cfg(not(feature = "json-config"))]
-fn decode_json_config(path: &Path, _raw: &str) -> Result<Config, CliError> {
-    Err(CliError::UnsupportedConfigFormat {
-        path: path.display().to_string(),
-        detail: "enable the `json-config` feature",
+    let command = match op {
+        TargetOp::Generate => "generate",
+        TargetOp::Check => "check",
+    };
+    Ok(SummaryReport {
+        command,
+        output: last_output,
+        ir_version,
+        bytes: total_bytes,
+        diagnostics,
     })
 }
 
@@ -312,21 +372,39 @@ fn verify_output(path: &Path, expected: &str) -> Result<(), CliError> {
     }
 }
 
-fn load_schema(path: Option<&Path>, backend: Backend) -> Result<Schema, CliError> {
-    let path = path.ok_or(CliError::MissingSchema)?;
+fn load_schema(path: &Path, explicit_backend: Option<Backend>) -> Result<Schema, CliError> {
     let raw = fs::read_to_string(path).map_err(|source| CliError::ReadFile {
         path: path.display().to_string(),
         source,
     })?;
     let request = ExtractRequest::from_source(path.display().to_string(), raw);
-    extract_request(&request, backend).map_err(CliError::from)
+    extract_request(&request, explicit_backend).map_err(CliError::from)
 }
 
-fn extract_request(request: &ExtractRequest, backend: Backend) -> Result<Schema, ExtractError> {
-    match backend {
-        Backend::Pure => extract_pure(request),
-        Backend::Go => extract_go(request),
+fn extract_request(
+    request: &ExtractRequest,
+    explicit_backend: Option<Backend>,
+) -> Result<Schema, ExtractError> {
+    match explicit_backend {
+        Some(Backend::Pure) => extract_pure(request),
+        Some(Backend::Go) => extract_go(request),
+        None => extract_default(request),
     }
+}
+
+#[cfg(feature = "pure")]
+fn extract_default(request: &ExtractRequest) -> Result<Schema, ExtractError> {
+    extract_pure(request)
+}
+
+#[cfg(all(not(feature = "pure"), feature = "go"))]
+fn extract_default(request: &ExtractRequest) -> Result<Schema, ExtractError> {
+    extract_go(request)
+}
+
+#[cfg(not(any(feature = "pure", feature = "go")))]
+const fn extract_default(_request: &ExtractRequest) -> Result<Schema, ExtractError> {
+    Err(ExtractError::NoBackend)
 }
 
 #[cfg(feature = "pure")]
@@ -334,12 +412,7 @@ fn extract_pure(request: &ExtractRequest) -> Result<Schema, ExtractError> {
     PureExtractor::new().extract(request)
 }
 
-#[cfg(all(not(feature = "pure"), feature = "go"))]
-fn extract_pure(request: &ExtractRequest) -> Result<Schema, ExtractError> {
-    GoExtractor::new().extract(request)
-}
-
-#[cfg(not(any(feature = "pure", feature = "go")))]
+#[cfg(not(feature = "pure"))]
 const fn extract_pure(_request: &ExtractRequest) -> Result<Schema, ExtractError> {
     Err(ExtractError::NoBackend)
 }

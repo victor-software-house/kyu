@@ -1,0 +1,5 @@
+emit_docs = false
+
+[[targets]]
+schema = "service.cue"
+out_dir = "generated"

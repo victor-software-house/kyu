@@ -536,6 +536,7 @@ dependencies = [
  "insta",
  "kyu-config",
  "kyu-emit",
+ "kyu-ir",
  "kyu-pure",
  "proc-macro2",
  "quote",

@@ -95,6 +95,78 @@ impl ConfigError {
     }
 }
 
+/// Decoded config paired with whether `backend` was explicitly specified.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecodedConfig {
+    /// Resolved configuration values.
+    pub config: Config,
+    /// Explicit `backend` entry present in the source document, if any.
+    pub explicit_backend: Option<Backend>,
+}
+
+#[cfg(any(feature = "toml", feature = "yaml", feature = "json"))]
+#[derive(Default, serde::Deserialize)]
+struct BackendProbe {
+    #[serde(default)]
+    backend: Option<Backend>,
+}
+
+/// Decodes a `TOML` configuration string into [`DecodedConfig`].
+///
+/// # Errors
+///
+/// Returns [`ConfigError::ParseToml`] if the input is invalid `TOML` or
+/// contains unknown keys.
+#[cfg(feature = "toml")]
+#[cfg_attr(docsrs, doc(cfg(feature = "toml")))]
+pub fn decode_toml_str(raw: &str) -> Result<DecodedConfig, ConfigError> {
+    let config: Config = toml::from_str(raw).map_err(|source| ConfigError::ParseToml { source })?;
+    let probe: BackendProbe =
+        toml::from_str(raw).map_err(|source| ConfigError::ParseToml { source })?;
+    Ok(DecodedConfig {
+        config,
+        explicit_backend: probe.backend,
+    })
+}
+
+/// Decodes a `YAML` configuration string into [`DecodedConfig`].
+///
+/// # Errors
+///
+/// Returns [`ConfigError::ParseYaml`] if the input is invalid `YAML` or
+/// contains unknown keys.
+#[cfg(feature = "yaml")]
+#[cfg_attr(docsrs, doc(cfg(feature = "yaml")))]
+pub fn decode_yaml_str(raw: &str) -> Result<DecodedConfig, ConfigError> {
+    let config: Config =
+        serde_saphyr::from_str(raw).map_err(|source| ConfigError::ParseYaml { source })?;
+    let probe: BackendProbe =
+        serde_saphyr::from_str(raw).map_err(|source| ConfigError::ParseYaml { source })?;
+    Ok(DecodedConfig {
+        config,
+        explicit_backend: probe.backend,
+    })
+}
+
+/// Decodes a `JSON` configuration string into [`DecodedConfig`].
+///
+/// # Errors
+///
+/// Returns [`ConfigError::ParseJson`] if the input is invalid `JSON` or
+/// contains unknown keys.
+#[cfg(feature = "json")]
+#[cfg_attr(docsrs, doc(cfg(feature = "json")))]
+pub fn decode_json_str(raw: &str) -> Result<DecodedConfig, ConfigError> {
+    let config: Config =
+        serde_json::from_str(raw).map_err(|source| ConfigError::ParseJson { source })?;
+    let probe: BackendProbe =
+        serde_json::from_str(raw).map_err(|source| ConfigError::ParseJson { source })?;
+    Ok(DecodedConfig {
+        config,
+        explicit_backend: probe.backend,
+    })
+}
+
 /// Parses a `TOML` configuration string into [`Config`].
 ///
 /// # Errors
@@ -104,7 +176,7 @@ impl ConfigError {
 #[cfg(feature = "toml")]
 #[cfg_attr(docsrs, doc(cfg(feature = "toml")))]
 pub fn from_toml_str(raw: &str) -> Result<Config, ConfigError> {
-    toml::from_str(raw).map_err(|source| ConfigError::ParseToml { source })
+    decode_toml_str(raw).map(|decoded| decoded.config)
 }
 
 /// Parses a `YAML` configuration string into [`Config`].
@@ -116,7 +188,7 @@ pub fn from_toml_str(raw: &str) -> Result<Config, ConfigError> {
 #[cfg(feature = "yaml")]
 #[cfg_attr(docsrs, doc(cfg(feature = "yaml")))]
 pub fn from_yaml_str(raw: &str) -> Result<Config, ConfigError> {
-    serde_saphyr::from_str(raw).map_err(|source| ConfigError::ParseYaml { source })
+    decode_yaml_str(raw).map(|decoded| decoded.config)
 }
 
 /// Parses a `JSON` configuration string into [`Config`].
@@ -128,7 +200,7 @@ pub fn from_yaml_str(raw: &str) -> Result<Config, ConfigError> {
 #[cfg(feature = "json")]
 #[cfg_attr(docsrs, doc(cfg(feature = "json")))]
 pub fn from_json_str(raw: &str) -> Result<Config, ConfigError> {
-    serde_json::from_str(raw).map_err(|source| ConfigError::ParseJson { source })
+    decode_json_str(raw).map(|decoded| decoded.config)
 }
 
 #[cfg(test)]

@@ -18,8 +18,9 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use kyu_config::Config;
+use kyu_config::{Config, Preset, ValidationMode};
 use kyu_emit::emit_schema;
+use kyu_ir::DiagnosticSeverity;
 use kyu_pure::PureExtractor;
 use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
@@ -31,7 +32,8 @@ use syn::{
 
 /// Expands declarative `CUE` schema code inline in pure Rust.
 ///
-/// Pass `file = "<path>"` relative to the calling crate's `CARGO_MANIFEST_DIR`.
+/// Pass `file = "<path>"` relative to `CARGO_MANIFEST_DIR`, with optional
+/// `preset = serde | bok` and `validation = none | garde | newtype`.
 #[proc_macro]
 pub fn cue_include(input: TokenStream) -> TokenStream {
     let expanded = env::var_os("CARGO_MANIFEST_DIR").map_or_else(
@@ -49,6 +51,8 @@ pub fn cue_include(input: TokenStream) -> TokenStream {
 
 struct IncludeSpec {
     file: LitStr,
+    preset: Option<Preset>,
+    validation: Option<ValidationMode>,
 }
 
 impl Parse for IncludeSpec {
@@ -61,6 +65,9 @@ impl Parse for IncludeSpec {
         }
 
         let mut file: Option<LitStr> = None;
+        let mut preset: Option<Preset> = None;
+        let mut validation: Option<ValidationMode> = None;
+
         while !input.is_empty() {
             let key: Ident = input.parse()?;
             let _eq: Token![=] = input.parse()?;
@@ -71,10 +78,24 @@ impl Parse for IncludeSpec {
                     }
                     file = Some(input.parse()?);
                 }
+                "preset" => {
+                    if preset.is_some() {
+                        return Err(SynError::new(key.span(), "duplicate `preset` option"));
+                    }
+                    preset = Some(parse_preset_option(input)?);
+                }
+                "validation" => {
+                    if validation.is_some() {
+                        return Err(SynError::new(key.span(), "duplicate `validation` option"));
+                    }
+                    validation = Some(parse_validation_option(input)?);
+                }
                 other => {
                     return Err(SynError::new(
                         key.span(),
-                        format!("unknown `cue_include!` option `{other}`; expected `file`"),
+                        format!(
+                            "unknown `cue_include!` option `{other}`; expected `file`, `preset`, or `validation`"
+                        ),
                     ));
                 }
             }
@@ -85,8 +106,47 @@ impl Parse for IncludeSpec {
             }
         }
 
-        file.map(|file| Self { file })
-            .ok_or_else(|| SynError::new(input.span(), r#"`cue_include!` requires `file = "..."`"#))
+        file.map(|file| Self {
+            file,
+            preset,
+            validation,
+        })
+        .ok_or_else(|| SynError::new(input.span(), r#"`cue_include!` requires `file = "..."`"#))
+    }
+}
+
+fn parse_word_or_str(input: ParseStream<'_>) -> syn::Result<(String, Span)> {
+    if input.peek(LitStr) {
+        let lit: LitStr = input.parse()?;
+        Ok((lit.value(), lit.span()))
+    } else {
+        let ident: Ident = input.parse()?;
+        Ok((ident.to_string(), ident.span()))
+    }
+}
+
+fn parse_preset_option(input: ParseStream<'_>) -> syn::Result<Preset> {
+    let (raw, span) = parse_word_or_str(input)?;
+    match raw.as_str() {
+        "serde" => Ok(Preset::Serde),
+        "bok" => Ok(Preset::Bok),
+        other => Err(SynError::new(
+            span,
+            format!("unknown `preset` `{other}`; expected `serde` or `bok`"),
+        )),
+    }
+}
+
+fn parse_validation_option(input: ParseStream<'_>) -> syn::Result<ValidationMode> {
+    let (raw, span) = parse_word_or_str(input)?;
+    match raw.as_str() {
+        "none" => Ok(ValidationMode::None),
+        "garde" => Ok(ValidationMode::Garde),
+        "newtype" => Ok(ValidationMode::Newtype),
+        other => Err(SynError::new(
+            span,
+            format!("unknown `validation` `{other}`; expected `none`, `garde`, or `newtype`"),
+        )),
     }
 }
 
@@ -104,8 +164,23 @@ fn expand_cue_include_result(input: TokenStream2, base_dir: &Path) -> syn::Resul
     let schema = PureExtractor::new()
         .extract_source(&raw_rel, &source)
         .map_err(|err| SynError::new(span, err.to_string()))?;
-    let module = emit_schema(&schema, &Config::default())
-        .map_err(|err| SynError::new(span, err.to_string()))?;
+    if let Some(diag) = schema.diagnostics.iter().find(|diag| {
+        matches!(diag.severity, DiagnosticSeverity::Error) || diag.code == "kyu.pure.empty_source"
+    }) {
+        return Err(SynError::new(
+            span,
+            format!("`{raw_rel}`: {}", diag.message),
+        ));
+    }
+    let mut config = Config::default();
+    if let Some(preset) = spec.preset {
+        config.preset = preset;
+    }
+    if let Some(validation) = spec.validation {
+        config.validation = validation;
+    }
+    let module =
+        emit_schema(&schema, &config).map_err(|err| SynError::new(span, err.to_string()))?;
     let body: TokenStream2 = module.source.parse().map_err(|err| {
         SynError::new(
             span,

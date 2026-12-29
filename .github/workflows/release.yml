@@ -1,8 +1,7 @@
 name: Release
 
-# Runs verctl's reusable release workflow on push to main and on demand.
-# Publishes strictly through crates.io OIDC trusted publishing and signs
-# packslip release tarballs into packslip.sigstore.json.
+# Registers verctl's reusable release workflow on main via workflow_dispatch first.
+# The push trigger and .config/ver.toml land next, once release.yml is on main.
 on:
   workflow_dispatch:
 

@@ -105,6 +105,10 @@ pub mod codegen {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "config")]
+    use kyu_config::ConfigError;
+    #[cfg(any(feature = "pure", feature = "go"))]
+    use kyu_extract::ExtractError;
     use rstest::rstest;
 
     use super::*;
@@ -113,6 +117,23 @@ mod tests {
     fn feature_disabled_error_exposes_stable_code() {
         let err = Error::FeatureDisabled { feature: "go" };
         assert_eq!(err.code(), "kyu.feature_disabled");
+    }
+
+    #[cfg(feature = "config")]
+    #[rstest]
+    fn config_error_forwards_stable_code() {
+        let err = Error::from(ConfigError::AmbiguousFile {
+            first: String::from(".kyu.toml"),
+            second: String::from("kyu.toml"),
+        });
+        assert_eq!(err.code(), "kyu.config.ambiguous_file");
+    }
+
+    #[cfg(any(feature = "pure", feature = "go"))]
+    #[rstest]
+    fn extract_error_forwards_stable_code() {
+        let err = Error::from(ExtractError::NoBackend);
+        assert_eq!(err.code(), "kyu.extract.no_backend");
     }
 
     #[cfg(feature = "codegen")]
