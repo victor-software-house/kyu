@@ -36,12 +36,17 @@ pub(crate) fn collect_in_code_layers(
     let crate_manifest = find_nearest_cargo_toml(dir);
     let crate_dir = crate_manifest.as_deref().and_then(Path::parent);
     let ws_manifest = crate_dir.and_then(find_enclosing_workspace);
+    let discover_fallback = if explicit_config.is_some() {
+        StandaloneFallback::Skip
+    } else {
+        StandaloneFallback::Discover
+    };
 
     if let Some(ws_path) = ws_manifest.as_deref() {
         load_cargo_metadata_layers(
             ws_path,
             MetadataSection::Workspace,
-            StandaloneFallback::Discover,
+            discover_fallback,
             layers,
             watched_paths,
             visited,
@@ -52,7 +57,7 @@ pub(crate) fn collect_in_code_layers(
         let fallback = if ws_manifest.as_deref() == Some(pkg_path) {
             StandaloneFallback::Skip
         } else {
-            StandaloneFallback::Discover
+            discover_fallback
         };
         load_cargo_metadata_layers(
             pkg_path,
@@ -62,7 +67,9 @@ pub(crate) fn collect_in_code_layers(
             watched_paths,
             visited,
         )?;
-    } else if let Some(found) = find_standalone_file(dir)? {
+    } else if explicit_config.is_none()
+        && let Some(found) = find_standalone_file(dir)?
+    {
         load_layer_chain(&found, layers, watched_paths, visited)?;
     }
 
@@ -112,9 +119,14 @@ fn normalized_rel_path(rel: &Path) -> Option<String> {
 }
 
 fn workspace_owns_member(workspace: &toml::Table, rel_member: &str) -> bool {
+    let rel_path = Path::new(rel_member);
     let excluded = table_string_array(workspace, "exclude")
         .iter()
-        .any(|pat| path_glob_matches(pat, rel_member));
+        .any(|entry| {
+            let trimmed = entry.trim_start_matches("./").trim_matches('/');
+            (!trimmed.is_empty() && rel_path.starts_with(trimmed))
+                || path_glob_matches(entry, rel_member)
+        });
     if excluded {
         return false;
     }
@@ -133,12 +145,12 @@ pub(crate) fn path_glob_matches(pattern: &str, candidate: &str) -> bool {
     let pat_parts: Vec<&str> = pattern
         .trim_matches('/')
         .split('/')
-        .filter(|part| !part.is_empty())
+        .filter(|part| !part.is_empty() && *part != ".")
         .collect();
     let cand_parts: Vec<&str> = candidate
         .trim_matches('/')
         .split('/')
-        .filter(|part| !part.is_empty())
+        .filter(|part| !part.is_empty() && *part != ".")
         .collect();
     segments_match(&pat_parts, &cand_parts)
 }

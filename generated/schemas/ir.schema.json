@@ -856,12 +856,12 @@
             ]
         },
         "WireI128": {
-            "description": "Signed 128-bit integer encoded as a JSON int or canonical base-10 string\n(`-170141183460469231731687303715884105728..=170141183460469231731687303715884105727`).",
+            "description": "Signed 128-bit integer encoded as a JSON int (`i64::MIN..=u64::MAX`) or\ncanonical base-10 string (`i128::MIN..=i128::MAX`).",
             "anyOf": [
                 {
                     "type": "integer",
-                    "maximum": 170141183460469231731687303715884105727,
-                    "minimum": -170141183460469231731687303715884105728
+                    "maximum": 18446744073709551615,
+                    "minimum": -9223372036854775808
                 },
                 {
                     "type": "string",
@@ -870,11 +870,11 @@
             ]
         },
         "WireU128": {
-            "description": "Unsigned 128-bit integer encoded as a JSON int or canonical base-10 string\n(`0..=340282366920938463463374607431768211455`).",
+            "description": "Unsigned 128-bit integer encoded as a JSON int (`0..=u64::MAX`) or canonical\nbase-10 string (`0..=u128::MAX`).",
             "anyOf": [
                 {
                     "type": "integer",
-                    "maximum": 340282366920938463463374607431768211455,
+                    "maximum": 18446744073709551615,
                     "minimum": 0
                 },
                 {

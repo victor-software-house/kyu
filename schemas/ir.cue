@@ -34,13 +34,13 @@ package schemas
 _i128Pattern: "^-?[0-9]{1,39}$"
 _u128Pattern: "^[0-9]{1,39}$"
 
-// Signed 128-bit integer encoded as a JSON int or canonical base-10 string
-// (`-170141183460469231731687303715884105728..=170141183460469231731687303715884105727`).
-#WireI128: (int & >=-170141183460469231731687303715884105728 & <=170141183460469231731687303715884105727) | (string & =~_i128Pattern)
+// Signed 128-bit integer encoded as a JSON int (`i64::MIN..=u64::MAX`) or
+// canonical base-10 string (`i128::MIN..=i128::MAX`).
+#WireI128: (int & >=-9223372036854775808 & <=18446744073709551615) | (string & =~_i128Pattern)
 
-// Unsigned 128-bit integer encoded as a JSON int or canonical base-10 string
-// (`0..=340282366920938463463374607431768211455`).
-#WireU128: (int & >=0 & <=340282366920938463463374607431768211455) | (string & =~_u128Pattern)
+// Unsigned 128-bit integer encoded as a JSON int (`0..=u64::MAX`) or canonical
+// base-10 string (`0..=u128::MAX`).
+#WireU128: (int & >=0 & <=18446744073709551615) | (string & =~_u128Pattern)
 
 // Signed 128-bit integer bound encoded as a JSON int or canonical base-10 string.
 #IntBound: {

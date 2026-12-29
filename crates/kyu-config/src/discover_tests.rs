@@ -250,12 +250,44 @@ fn in_code_scope_discovers_standalone_files_alongside_cargo_metadata() {
 #[case::question_mark("crates/a?p", "crates/app", true)]
 #[case::globstar_nested("crates/**", "crates/group/app", true)]
 #[case::globstar_zero_segments("crates/**/app", "crates/app", true)]
+#[case::dot_prefix("./crates/*", "crates/app", true)]
 fn cargo_workspace_path_glob_matches_expected(
     #[case] pattern: &str,
     #[case] candidate: &str,
     #[case] expected: bool,
 ) {
     assert_eq!(cargo::path_glob_matches(pattern, candidate), expected);
+}
+
+#[cfg(feature = "cargo-metadata")]
+#[rstest]
+fn in_code_scope_explicit_config_skips_ambiguous_standalone_discovery() {
+    let tree = fixtures!("cli_ambiguous");
+    let suite = suite!();
+    let root = suite.scenario("in_code_explicit_bypass").seed(&tree);
+
+    let found = discover(
+        CallerScope::InCode,
+        root.path(),
+        Some(Path::new("kyu.toml")),
+        EnvPolicy::Ignore,
+    )
+    .expect("explicit config should bypass sibling ambiguity");
+    assert_eq!(found.watched_paths, [root.path().join("kyu.toml")]);
+}
+
+#[cfg(feature = "cargo-metadata")]
+#[rstest]
+fn in_code_scope_excludes_nested_crates_under_excluded_prefix() {
+    let tree = fixtures!("cargo_workspace");
+    let suite = suite!();
+    let root = suite.scenario("cargo_ws_exclude_prefix").seed(&tree);
+    let nested = root.path().join("codegen/nested");
+
+    let excluded = discover(CallerScope::InCode, &nested, None, EnvPolicy::Ignore)
+        .expect("nested crate under excluded dir should resolve without workspace metadata");
+    assert_eq!(excluded.config, Config::default());
+    assert_eq!(excluded.watched_paths, [nested.join("Cargo.toml")]);
 }
 
 #[cfg(feature = "cargo-metadata")]
