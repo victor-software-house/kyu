@@ -1,9 +1,8 @@
-//! `garde` validation attribute emission (`#[derive(garde::Validate)]` and
-//! `#[garde(...)]`).
+//! `garde` check attributes (`#[derive(garde::Validate)]` and `#[garde(...)]`).
 
 use std::collections::BTreeSet;
 
-use kyu_config::{Config, RustAttr};
+use kyu_config::{AttrScope, Config, RustAttr, parse_rust_attributes};
 use kyu_ir::{
     BoundEdge, ConstraintRule, Definition, DisjunctionForm, IntBound, ListRules, NumericBounds,
     Scalar, Schema, SchemaId, Shape, StringRules, StructField,
@@ -44,9 +43,7 @@ pub(crate) fn def_derives_garde(def: &Definition) -> bool {
     }
 }
 
-/// Builds the `#[garde(...)]` attribute for a struct or variant field and
-/// collects any unmapped rules (such as exclusive float bounds or negated
-/// patterns).
+/// Builds `#[garde(...)]` for a field and records unmapped rules.
 pub(crate) fn field_garde_attr(
     schema: &Schema,
     config: &Config,
@@ -60,8 +57,7 @@ pub(crate) fn field_garde_attr(
     target_garde_attr(schema, config, &field.schema_id, unmapped_rules)
 }
 
-/// Builds the `#[garde(...)]` attribute for the inner field of an
-/// `@rust(newtype)` tuple struct.
+/// Builds `#[garde(...)]` for the inner field of a `@rust(newtype)` struct.
 pub(crate) fn newtype_inner_garde_attr(
     schema: &Schema,
     config: &Config,
@@ -221,8 +217,10 @@ fn collect_def_rules(
             }
             DisjunctionForm::StringEnum | DisjunctionForm::LiteralEnum => {}
         },
+        Shape::Tuple(tuple) => {
+            push_tuple_rules(schema, config, tuple, unmapped_rules, visited)?;
+        }
         Shape::Literal { literal: _ }
-        | Shape::Tuple(_)
         | Shape::Alias {
             target: _,
             newtype: _,
@@ -230,6 +228,60 @@ fn collect_def_rules(
         | Shape::Ref { target: _ }
         | Shape::Any
         | Shape::Constrained { inner: _, rules: _ } => {}
+    }
+    Ok(())
+}
+
+fn push_tuple_rules(
+    schema: &Schema,
+    config: &Config,
+    tuple: &kyu_ir::TupleShape,
+    unmapped_rules: &mut Vec<ConstraintRule>,
+    visited: &BTreeSet<SchemaId>,
+) -> Result<(), EmitError> {
+    for (idx, elem_id) in tuple.elements.iter().enumerate() {
+        let mut elem_rules = Vec::new();
+        let mut elem_visited = visited.clone();
+        collect_target_rules(
+            schema,
+            config,
+            elem_id,
+            &mut elem_rules,
+            unmapped_rules,
+            &mut elem_visited,
+        )?;
+        if !elem_rules.is_empty() {
+            let summary = elem_rules
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            unmapped_rules.push(ConstraintRule::RawExpr {
+                expr: format!("tuple[{idx}]: {summary}"),
+            });
+        }
+    }
+    if let Some(tail_id) = &tuple.tail {
+        let mut tail_rules = Vec::new();
+        let mut tail_visited = visited.clone();
+        collect_target_rules(
+            schema,
+            config,
+            tail_id,
+            &mut tail_rules,
+            unmapped_rules,
+            &mut tail_visited,
+        )?;
+        if !tail_rules.is_empty() {
+            let summary = tail_rules
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            unmapped_rules.push(ConstraintRule::RawExpr {
+                expr: format!("tuple[..]: {summary}"),
+            });
+        }
     }
     Ok(())
 }
@@ -242,7 +294,7 @@ fn push_list_inner_rule(
     unmapped_rules: &mut Vec<ConstraintRule>,
     visited: &mut BTreeSet<SchemaId>,
 ) -> Result<(), EmitError> {
-    if target_needs_dive(schema, element_id) {
+    if target_directly_derives_validate(schema, element_id) {
         rules.push(quote! { dive });
         return Ok(());
     }
@@ -255,8 +307,31 @@ fn push_list_inner_rule(
         unmapped_rules,
         visited,
     )?;
-    if !inner_rules.is_empty() {
-        rules.push(quote! { inner(#(#inner_rules),*) });
+    let mut has_dive = false;
+    let mut non_dive = Vec::new();
+    for rule in inner_rules {
+        if rule.to_string() == "dive" {
+            has_dive = true;
+        } else {
+            non_dive.push(rule);
+        }
+    }
+    if has_dive {
+        rules.push(quote! { dive });
+        if !non_dive.is_empty() {
+            // `garde` forbids `dive` with `inner(...)`, so keep `dive` and
+            // report rules on inner lists via `unsupported_rule`.
+            let summary = non_dive
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            unmapped_rules.push(ConstraintRule::RawExpr {
+                expr: format!("list element: {summary}"),
+            });
+        }
+    } else if !non_dive.is_empty() {
+        rules.push(quote! { inner(#(#non_dive),*) });
     }
     Ok(())
 }
@@ -269,7 +344,7 @@ fn push_map_value_rule(
     unmapped_rules: &mut Vec<ConstraintRule>,
     visited: &mut BTreeSet<SchemaId>,
 ) -> Result<(), EmitError> {
-    if target_needs_dive(schema, entry_id) {
+    if target_directly_derives_validate(schema, entry_id) {
         rules.push(quote! { dive });
         return Ok(());
     }
@@ -282,11 +357,23 @@ fn push_map_value_rule(
         unmapped_rules,
         visited,
     )?;
-    if !val_rules.is_empty() {
+    let mut has_dive = false;
+    let mut non_dive = Vec::new();
+    for rule in val_rules {
+        if rule.to_string() == "dive" {
+            has_dive = true;
+        } else {
+            non_dive.push(rule);
+        }
+    }
+    if has_dive {
+        rules.push(quote! { dive });
+    }
+    if !non_dive.is_empty() {
         // `garde` does not implement `Inner` for `BTreeMap`, so report
-        // primitive map-value rules through `unsupported_rule` instead of
+        // unmapped map-value rules through `unsupported_rule` instead of
         // dropping them.
-        let summary = val_rules
+        let summary = non_dive
             .iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>()
@@ -298,16 +385,20 @@ fn push_map_value_rule(
     Ok(())
 }
 
-/// Returns `true` when `schema_id` resolves to a type that derives
-/// `garde::Validate`.
+/// True when `start` resolves directly to a `garde::Validate` type.
 #[must_use]
-pub(crate) fn target_needs_dive(schema: &Schema, start: &SchemaId) -> bool {
+fn target_directly_derives_validate(schema: &Schema, start: &SchemaId) -> bool {
     let mut visited = BTreeSet::new();
     let mut current = start;
     while visited.insert(current.clone()) {
         let Some(def) = schema.definition(current) else {
             return false;
         };
+        if parse_rust_attributes(AttrScope::Definition, &def.attributes)
+            .is_ok_and(|attr| attr.newtype)
+        {
+            return true;
+        }
         match &def.shape {
             Shape::Ref { target }
             | Shape::Alias {
@@ -322,8 +413,6 @@ pub(crate) fn target_needs_dive(schema: &Schema, start: &SchemaId) -> bool {
                 target: _,
                 newtype: true,
             } => return true,
-            Shape::List(list) => current = &list.element,
-            Shape::Map(map) => current = &map.entry_schema,
             Shape::Disjunction(disj) if matches!(disj.form, DisjunctionForm::Nullable) => {
                 let Some(branch) = disj
                     .branches
@@ -336,6 +425,8 @@ pub(crate) fn target_needs_dive(schema: &Schema, start: &SchemaId) -> bool {
             }
             Shape::Struct(_)
             | Shape::Disjunction(_)
+            | Shape::List(_)
+            | Shape::Map(_)
             | Shape::Primitive {
                 scalar: _,
                 numeric_bounds: _,

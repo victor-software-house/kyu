@@ -1,0 +1,11 @@
+---
+source: crates/kyu-cli/tests/it/commands.rs
+expression: spanned_terminal
+---
+error[kyu.attr.unknown_key]: unknown `@rust(...)` key `unknown_knob`
+  ╭▸ <ROOT>/bad_attr.cue:4:12
+  │
+4 │     port: int @rust(unknown_knob="x")
+  │               ━━━━━━━━━━━━━━━━━━━━━━━
+  │
+  ╰ help: adjust `@rust(...)` attributes or `kyu` config options for this schema

@@ -1,0 +1,5 @@
+error: unknown value `bogus`; expected `serde` or `bok`
+ --> tests/ui/fail/unknown_preset.rs:3:14
+  |
+3 |     preset = bogus,
+  |              ^^^^^

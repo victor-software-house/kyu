@@ -27,11 +27,14 @@
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+#[cfg(feature = "build-rs")]
+#[cfg_attr(docsrs, doc(cfg(feature = "build-rs")))]
+pub mod build_rs;
 #[cfg(feature = "codegen")]
 #[cfg_attr(docsrs, doc(cfg(feature = "codegen")))]
 pub mod codegen;
 
-#[cfg(feature = "codegen")]
+#[cfg(any(feature = "codegen", feature = "build-rs"))]
 use std::io;
 
 #[cfg(feature = "config")]
@@ -58,6 +61,7 @@ use thiserror::Error;
 
 /// Top-level facade error across `kyu` config, extraction, and code emission.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum Error {
     /// Configuration discovery or decode error.
     #[cfg(feature = "config")]
@@ -90,17 +94,17 @@ pub enum Error {
         /// Unexpected argument value.
         arg: String,
     },
-    /// Rejected absolute or `..` path under `kyu::codegen`.
-    #[cfg(feature = "codegen")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "codegen")))]
-    #[error("codegen path `{path}` must stay relative inside `root` without `..`")]
+    /// Rejected absolute or `..` path under `kyu::codegen` or `kyu::build_rs`.
+    #[cfg(any(feature = "codegen", feature = "build-rs"))]
+    #[cfg_attr(docsrs, doc(cfg(any(feature = "codegen", feature = "build-rs"))))]
+    #[error("path `{path}` must stay relative inside its root without `..`")]
     InvalidPath {
         /// Rejected path string.
         path: String,
     },
-    /// Invalid target combination under `kyu::codegen`.
-    #[cfg(feature = "codegen")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "codegen")))]
+    /// Invalid target combination under `kyu::codegen` or `kyu::build_rs`.
+    #[cfg(any(feature = "codegen", feature = "build-rs"))]
+    #[cfg_attr(docsrs, doc(cfg(any(feature = "codegen", feature = "build-rs"))))]
     #[error("{detail}")]
     InvalidTarget {
         /// Human-readable target validation message.
@@ -111,9 +115,9 @@ pub enum Error {
     #[cfg_attr(docsrs, doc(cfg(feature = "codegen")))]
     #[error("no `[[targets]]` configured in discovered `kyu` config")]
     MissingTarget,
-    /// Filesystem read or write error during codegen sync.
-    #[cfg(feature = "codegen")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "codegen")))]
+    /// Filesystem read or write error during codegen or build script runs.
+    #[cfg(any(feature = "codegen", feature = "build-rs"))]
+    #[cfg_attr(docsrs, doc(cfg(any(feature = "codegen", feature = "build-rs"))))]
     #[error("failed I/O at `{path}`")]
     Io {
         /// Path that failed.
@@ -145,13 +149,13 @@ impl Error {
             Self::Drift { paths: _ } => "kyu.codegen.drift",
             #[cfg(feature = "codegen")]
             Self::InvalidArgs { arg: _ } => "kyu.codegen.invalid_args",
-            #[cfg(feature = "codegen")]
+            #[cfg(any(feature = "codegen", feature = "build-rs"))]
             Self::InvalidPath { path: _ } => "kyu.codegen.invalid_path",
-            #[cfg(feature = "codegen")]
+            #[cfg(any(feature = "codegen", feature = "build-rs"))]
             Self::InvalidTarget { detail: _ } => "kyu.codegen.invalid_target",
             #[cfg(feature = "codegen")]
             Self::MissingTarget => "kyu.codegen.missing_target",
-            #[cfg(feature = "codegen")]
+            #[cfg(any(feature = "codegen", feature = "build-rs"))]
             Self::Io { path: _, source: _ } => "kyu.codegen.io",
             Self::FeatureDisabled { feature: _ } => "kyu.feature_disabled",
         }

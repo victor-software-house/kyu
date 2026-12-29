@@ -61,11 +61,14 @@ impl schemars::JsonSchema for Port {
     fn schema_name() -> borrow::Cow<'static, str> {
         borrow::Cow::Borrowed("Port")
     }
+    fn schema_id() -> borrow::Cow<'static, str> {
+        borrow::Cow::Owned(format!("{}::{}", module_path!(), "Port"))
+    }
     fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
         let mut schema = <u16 as schemars::JsonSchema>::json_schema(generator);
         let obj = schema.ensure_object();
-        obj.insert(String::from("minimum"), 1i64.into());
-        obj.insert(String::from("maximum"), 65535i64.into());
+        obj.insert(String::from("minimum"), (1i64).into());
+        obj.insert(String::from("maximum"), (65535i64).into());
         schema
     }
 }

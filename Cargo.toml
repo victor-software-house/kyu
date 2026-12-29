@@ -28,8 +28,8 @@ clap = { version = "4.6.10", default-features = false, features = [
   "env",
   "error-context",
 ] }
-ctl-core = { version = "=0.9.0-rc.26", default-features = false }
-ctl-fixture = { version = "=0.9.0-rc.26", default-features = false }
+ctl-core = { version = "=0.9.0-rc.29", default-features = false }
+ctl-fixture = { version = "=0.9.0-rc.29", default-features = false }
 indoc = "2.0.8"
 insta = { version = "=1.49.0", default-features = false }
 mimalloc = { version = "3.7.3", default-features = false }
@@ -216,6 +216,17 @@ suboptimal_flops = "deny"
 # Duplicate versions come from transitive dependencies the crate does not
 # control; cargo-deny fails on them (`bans.multiple-versions`).
 multiple_crate_versions = "allow"
+
+# `check:size` builds `kyu-cli` per tier on linux-x64 and fails past
+# `tolerance-percent`. Update budgets in the same PR when a tier changes.
+[workspace.metadata.size]
+tolerance-percent = 2
+
+[workspace.metadata.size.tiers]
+# Pure-Rust CLI with all emitter presets, diagnostics, and config formats (no Go).
+pure = { features = "pure,bok,garde,newtype-validation,schemars,diagnostics,cue-config,yaml-config,json-config", text = 3354534 }
+# Default full CLI adding the Go `CUE` evaluator and `kyu vet`.
+full = { features = "pure,go,vet,bok,garde,newtype-validation,schemars,diagnostics,cue-config,yaml-config,json-config", text = 12716054 }
 
 # Line tables keep backtraces readable at a fraction of full debug info.
 [profile.dev]

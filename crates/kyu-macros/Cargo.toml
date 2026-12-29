@@ -9,10 +9,14 @@ readme.workspace = true
 description = "Pure-Rust IDE-ready cue_include! proc-macro for kyu"
 keywords = ["cue", "proc-macro", "codegen", "schema", "rust"]
 categories = ["development-tools::procedural-macro-helpers"]
+autotests = false
 
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cap-lints", "warn"]
+
+[package.metadata.cargo-machete]
+ignored = ["serde"]
 
 [lib]
 proc-macro = true
@@ -26,7 +30,8 @@ newtype-validation = ["kyu-emit/newtype-validation"]
 schemars = ["kyu-emit/schemars"]
 
 [dependencies]
-kyu-config = { workspace = true, features = ["std"] }
+bok = { workspace = true, features = ["enum-str"] }
+kyu-config = { workspace = true, features = ["std", "toml", "cargo-metadata"] }
 kyu-emit = { workspace = true, features = ["serde"] }
 kyu-ir = { workspace = true, features = ["std"] }
 kyu-pure = { workspace = true, features = ["std"] }
@@ -35,9 +40,23 @@ quote = { workspace = true, features = ["proc-macro"] }
 syn = { workspace = true, features = ["parsing"] }
 
 [dev-dependencies]
+bok = { workspace = true, features = [
+  "builder",
+  "enum-str",
+  "getter",
+  "partial",
+  "with",
+] }
 ctl-fixture.workspace = true
 insta = { workspace = true, features = ["filters"] }
 rstest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+trybuild.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
 
 [lints]
 workspace = true

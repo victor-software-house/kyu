@@ -2,4 +2,4 @@
 source: crates/kyu-cli/tests/it/main.rs
 expression: err.to_string()
 ---
-directory schema input `<ROOT>/a` is not yet supported; pass a `.cue` file
+directory schema input `<ROOT>/a` requires `--backend go`; pass a `.cue` file or enable `go`

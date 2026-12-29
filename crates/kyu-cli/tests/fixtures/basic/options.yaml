@@ -1,0 +1,4 @@
+schema: service.cue
+out: generated/service.rs
+preset: serde
+layout: single-file

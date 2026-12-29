@@ -71,10 +71,20 @@ pub(crate) fn emit_literal_enum_json_schema(
         json_elems.push(literal_to_json_macro_token(def, lit)?);
     }
     imports.insert(UsedImport::Borrow);
+    let expect_deprecated = if def.deprecated.is_some() {
+        quote! { #[expect(deprecated, reason = "generated impl for deprecated type")] }
+    } else {
+        quote! {}
+    };
     Ok(quote! {
+        #expect_deprecated
         impl schemars::JsonSchema for #ident {
             fn schema_name() -> borrow::Cow<'static, str> {
                 borrow::Cow::Borrowed(#type_name)
+            }
+
+            fn schema_id() -> borrow::Cow<'static, str> {
+                borrow::Cow::Owned(format!("{}::{}", module_path!(), #type_name))
             }
 
             fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {

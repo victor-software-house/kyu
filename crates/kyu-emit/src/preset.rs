@@ -292,6 +292,25 @@ pub(crate) fn enum_derives(
         derives.push(quote! { schemars::JsonSchema });
     }
     append_extra_derives(def, def_attr, pkg_attr, config, &mut derives)?;
+    if matches!(
+        mode,
+        EnumDeriveMode::BokEnumStr | EnumDeriveMode::CopyCustomCodec
+    ) {
+        derives.retain(|derive| {
+            !matches!(
+                derive.to_string().as_str(),
+                "Serialize" | "serde :: Serialize" | "Deserialize" | "serde :: Deserialize"
+            )
+        });
+    }
+    if is_schemars(config) && matches!(mode, EnumDeriveMode::CopyCustomCodec) {
+        derives.retain(|derive| {
+            !matches!(
+                derive.to_string().as_str(),
+                "JsonSchema" | "schemars :: JsonSchema"
+            )
+        });
+    }
     Ok(quote! { #[derive(#(#derives),*)] })
 }
 
@@ -309,8 +328,9 @@ pub(crate) fn append_extra_derives(
         .chain(pkg_attr.derives.iter())
         .chain(def_attr.derives.iter())
     {
-        if seen.insert(raw.clone()) {
-            out.push(parse_derive_path(raw, &def.cue_path, def.span.as_ref())?);
+        let derive = parse_derive_path(raw, &def.cue_path, def.span.as_ref())?;
+        if seen.insert(derive.to_string()) {
+            out.push(derive);
         }
     }
     Ok(())

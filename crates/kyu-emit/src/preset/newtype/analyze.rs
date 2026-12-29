@@ -3,12 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kyu_config::{AttrScope, Config, parse_rust_attributes};
-use kyu_ir::{Definition, Scalar, Schema, SchemaId, Shape};
+use kyu_ir::{Definition, Literal, Scalar, Schema, SchemaId, Shape};
 
 use super::{
     NewtypeCopy, NewtypeInvariant, NewtypeMeta, effective_max, effective_min, int_type_limits,
 };
 use crate::{
+    fields::resolve_default_target,
     preset::effective_float_bounds,
     rust_syntax::{TraitCaps, choose_int_name},
 };
@@ -65,21 +66,37 @@ fn collect_cross_defaults_in_module(
     if !visited.insert(def_id.clone()) {
         return;
     }
-    let Some(def) = schema.definition(def_id) else {
+    let Some(def) = schema.definition(def_id).filter(|def| {
+        !parse_rust_attributes(AttrScope::Definition, &def.attributes).is_ok_and(|attr| attr.skip)
+    }) else {
         return;
     };
 
     let children: Vec<SchemaId> = match &def.shape {
         Shape::Struct(st) => {
             for field in &st.fields {
+                let overridden = parse_rust_attributes(AttrScope::Field, &field.attributes)
+                    .is_ok_and(|attr| {
+                        attr.skip || attr.default_override.is_some() || attr.type_override.is_some()
+                    });
                 if !field.optional
-                    && field.default_literal.is_some()
-                    && roots.contains_key(&field.schema_id)
-                    && root_owners
-                        .get(&field.schema_id)
-                        .is_some_and(|target_owner| target_owner != parent_owner)
+                    && !overridden
+                    && field
+                        .default_literal
+                        .as_ref()
+                        .is_some_and(|lit| !matches!(lit, Literal::Null))
                 {
-                    out.insert(field.schema_id.clone());
+                    let resolved_id = resolve_default_target(schema, &field.schema_id)
+                        .0
+                        .filter(|target_def| roots.contains_key(&target_def.id))
+                        .map_or(&field.schema_id, |target_def| &target_def.id);
+                    if roots.contains_key(resolved_id)
+                        && root_owners
+                            .get(resolved_id)
+                            .is_some_and(|target_owner| target_owner != parent_owner)
+                    {
+                        out.insert(resolved_id.clone());
+                    }
                 }
             }
             st.fields

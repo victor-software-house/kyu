@@ -1,0 +1,5 @@
+error: `file` path `../escape.cue` must be a non-empty path inside the crate root
+ --> tests/ui/fail/parent_escape.rs:2:12
+  |
+2 |     file = "../escape.cue",
+  |            ^^^^^^^^^^^^^^^
