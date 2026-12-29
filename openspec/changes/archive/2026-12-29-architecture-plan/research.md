@@ -86,7 +86,7 @@ Every existing `CUE`-related repository and crates.io family was inspected at a 
 `cue`, `cue-rs`, `cue-core`, `cue-cli`, `cue-rust`, `cuet`, and `kue` returned HTTP 200 on crates.io.
 `kyu` and all subcrates (`kyu-ir`, `kyu-config`, `kyu-pure`, `kyu-go`, `kyu-extract`, `kyu-emit`, `kyu-macros`, `kyu-cli`) returned HTTP 404.
 
-[tasks]: ../../../tasks.yaml
+[tasks]: ../../../../tasks.yaml
 [lipnitsk-libcue]: https://github.com/lipnitsk/libcue/tree/f08d4ecfbe3c18f1478cae9f74e946731a963de6
 [libcue-rs]: https://github.com/mistydemeo/libcue.rs/tree/772c223fbaece4b7a35cae966189ba06bd22a21b
 [cue-libcue]: https://github.com/cue-lang/libcue/tree/96d0572450429fa28d7a2345c04a8c47c85b47e4

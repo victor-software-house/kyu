@@ -48,10 +48,10 @@ Excluded `codegen/` crates stay first-class.
   Next, ship `0.0.1-rc.*` builds in CI through `OIDC` trusted publishing, then cut `0.0.1` (never `0.1.0`).
 - The repo adopts the latest shared `rust-crate` template with `layout: workspace`, `rust_bok: true`, `published: true`, `repository_visibility: public`, and `merge_queue: true`.
 
-[tasks]: ../../../tasks.yaml
-[decisions]: ../../decisions/2026-12-28-kyu-architecture.md
+[tasks]: ../../../../tasks.yaml
+[decisions]: ../../../decisions/2026-12-28-kyu-architecture.md
 [research]: research.md
-[api-doc]: ../../../docs/api.md
+[api-doc]: ../../../../docs/api.md
 [kyu-repo]: https://github.com/victor-software-house/kyu
 [cue-go]: https://pkg.go.dev/cuelang.org/go/cue
 [bok-repo]: https://github.com/victor-software-house/bok

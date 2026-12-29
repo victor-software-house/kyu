@@ -256,10 +256,10 @@ First-party crates in that graph add zero `unsafe` and zero `build.rs` scripts u
   Run local token-authenticated `mise run release:bootstrap` once per crate (skipping published crates) only after working code lands (`trustpub_only = true`).
   Next, run the `0.0.1-rc.*` pre-release train via CI `OIDC` trusted publishing across multiple OpenSpec changes, then cut `0.0.1` (never `0.1.0`).
 
-[tasks]: ../../../tasks.yaml
-[decisions]: ../../decisions/2026-12-28-kyu-architecture.md
+[tasks]: ../../../../tasks.yaml
+[decisions]: ../../../decisions/2026-12-28-kyu-architecture.md
 [research]: research.md
-[api-doc]: ../../../docs/api.md
+[api-doc]: ../../../../docs/api.md
 [cue-go]: https://pkg.go.dev/cuelang.org/go/cue
 [bok-repo]: https://github.com/victor-software-house/bok
 [ctl-core-repo]: https://github.com/victor-software-house/ctl-core
