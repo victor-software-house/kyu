@@ -398,3 +398,119 @@ fn unifies_forward_ref_struct_fields_and_rehomes_nested_children_without_and_pre
     assert_eq!(nested.schema_id, SchemaId::new("#B.nested"));
     assert!(schema.definition(&SchemaId::new("#B.nested.x")).is_some());
 }
+
+#[rstest]
+fn preserves_shared_recursive_ref_any_merge_nested_scratch_and_recursive_disj() {
+    let src = indoc! {"
+        #X: { u: #User } & { u: #User }
+        #User: { friend?: #User }
+        #AnyMerge: { cfg: _ } & { cfg: { x: int } }
+        #Outer: #OuterBase & { a: { a: >0 } }
+        #OuterBase: { a: #Inner }
+        #Inner: { a: int, b: string }
+        #RecDisj: { next: *false | #RecDisj }
+    "};
+    let schema = PureExtractor::new()
+        .extract_source("hard_unify.cue", src)
+        .expect("recursive refs, any-merge, nested scratch, and recursive disj must succeed");
+
+    for id in schema.definitions.keys() {
+        assert!(!id.as_str().contains(".$and."));
+    }
+    assert!(
+        schema
+            .definition(&SchemaId::new("#AnyMerge.cfg.x"))
+            .is_some()
+    );
+    assert!(schema.definition(&SchemaId::new("#Outer.a.a")).is_some());
+    assert!(schema.definition(&SchemaId::new("#Outer.a.b")).is_some());
+
+    let Shape::Struct(ref rec) = schema
+        .definition(&SchemaId::new("#RecDisj"))
+        .expect("#RecDisj")
+        .shape
+    else {
+        panic!("expected struct #RecDisj");
+    };
+    assert!(matches!(
+        schema
+            .definition(&rec.fields[0].schema_id)
+            .expect("next")
+            .shape,
+        Shape::Disjunction(_)
+    ));
+}
+
+#[rstest]
+fn rejects_conjunction_default_with_regex_constraint_instead_of_dropping() {
+    let err = PureExtractor::new()
+        .extract_source("regex_def.cue", r#"#A: { s: (*"abc" | string) & =~"^a" }"#)
+        .expect_err("regex default verification must fail instead of silently dropping default");
+    assert_eq!(err.code(), "kyu.pure.unsupported_dynamic");
+}
+
+#[rstest]
+fn rehomes_non_struct_conjunction_multi_patterns_enum_default_and_caches_forward_refs() {
+    let mut src = String::from(indoc! {r#"
+        #ListMerge: _ & [...{ x: int }]
+        #PatMerge: { a: int, [=~"^a"]: int } & { [=~"^b"]: int, [=~"^c"]: string }
+        #EnumHolder: { level: *"info" | #Level }
+        #Level: "debug" | "info"
+    "#});
+    for i in 0..24 {
+        let next = i + 1;
+        let _ = writeln!(
+            src,
+            "#Chain{i}: {{ x: *1 | #Chain{next}, y: *1 | #Chain{next} }}"
+        );
+    }
+    src.push_str("#Chain24: { v: int }\n");
+
+    let schema = PureExtractor::new()
+        .extract_source("conj_hard.cue", &src)
+        .expect("non-struct rehome, multi-pattern merge, enum default, and cached refs must pass");
+
+    for id in schema.definitions.keys() {
+        assert!(
+            !id.as_str().contains(".$and."),
+            "leaked $and id `{}`",
+            id.as_str()
+        );
+    }
+    assert!(
+        schema
+            .definition(&SchemaId::new("#ListMerge.$elem.x"))
+            .is_some()
+    );
+
+    let Shape::Struct(ref pm) = schema
+        .definition(&SchemaId::new("#PatMerge"))
+        .expect("#PatMerge")
+        .shape
+    else {
+        panic!("expected struct #PatMerge");
+    };
+    assert_eq!(pm.patterns.len(), 3);
+    for pat in &pm.patterns {
+        assert!(
+            schema.definition(&pat.entry_schema).is_some(),
+            "missing pattern entry `{}`",
+            pat.entry_schema.as_str()
+        );
+    }
+
+    let Shape::Struct(ref eh) = schema
+        .definition(&SchemaId::new("#EnumHolder"))
+        .expect("#EnumHolder")
+        .shape
+    else {
+        panic!("expected struct #EnumHolder");
+    };
+    assert_eq!(eh.fields[0].schema_id, SchemaId::new("#Level"));
+    assert_eq!(
+        eh.fields[0].default_literal,
+        Some(Literal::String {
+            text: String::from("info")
+        })
+    );
+}

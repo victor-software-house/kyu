@@ -442,7 +442,7 @@ pub(super) fn pattern_entry_id(parent_id: &SchemaId, pattern_idx: usize) -> Sche
     if pattern_idx == 0 {
         SchemaId::new(format!("{}.$entry", parent_id.as_str()))
     } else {
-        SchemaId::new(format!("{}.$entry.{pattern_idx}", parent_id.as_str()))
+        SchemaId::new(format!("{}.$entry{pattern_idx}", parent_id.as_str()))
     }
 }
 
