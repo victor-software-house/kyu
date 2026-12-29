@@ -1,0 +1,5 @@
+---
+source: crates/kyu-config/src/attr_tests.rs
+expression: err.to_string()
+---
+conflicting `@rust(...)` options: `enum_style = "untagged"` cannot combine with `tag` or `content`

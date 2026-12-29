@@ -1,8 +1,10 @@
 name: Release
 
-# Registers verctl's reusable release workflow on main via workflow_dispatch first.
-# The push trigger and .config/ver.toml land next, once release.yml is on main.
+# Runs verctl's reusable release workflow on push to main and workflow_dispatch.
+# Pairs with .config/ver.toml for OIDC trusted publishing and packslip releases.
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 concurrency:

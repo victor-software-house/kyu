@@ -1,0 +1,5 @@
+---
+source: crates/kyu-config/src/tests.rs
+expression: err.to_string()
+---
+invalid value `wat` for `KYU_BACKEND`: expected one of `pure`, `go`

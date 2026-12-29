@@ -3,24 +3,8 @@ schema_version: 6
 style:
   timezone: "-03:00"
 prefix: KYU
-active: KYU-002
+active: KYU-003
 queue:
-  - id: KYU-002
-    title: Scaffold kyu workspace crates, codegen, schemas, and verctl config
-    scope: Cargo.toml, crates, codegen, schemas, generated/schemas, .config/ver.toml, .config/packslip.toml
-    outcome: >-
-      Bare kyu facade, domain crates under crates/kyu-*/, excluded codegen/,
-      CUE config/IR schemas, copier-managed deny_bans/feature_sets/generated_paths
-      (banning syn 1 and syn 2 by version and confining ctl-core to kyu-cli and
-      rscue-parser to kyu-pure through wrappers without wrapping quote or syn 3),
-      .config/ver.toml, .config/packslip.toml, and OIDC release.yml pass CI
-      without publishing empty namesquatting stubs.
-    blocked_by: []
-    acceptance:
-      - mise run verify, codegen:check, and check:schemas pass in CI
-      - verctl config and OIDC release workflow pass checks
-    plan: openspec/changes/architecture-plan/proposal.md
-
   - id: KYU-003
     title: Implement Schema IR and caller-scoped TOML/YAML/JSON config
     scope: crates/kyu-ir, crates/kyu-config, codegen, schemas
@@ -30,8 +14,7 @@ queue:
       standalone .config/kyu.*, .kyu.*, kyu.* only; Cargo.toml metadata only
       for in-code helpers) across TOML/YAML/JSON and @rust(...) attributes.
       CUE config loading lands in KYU-004.
-    blocked_by:
-      - KYU-002
+    blocked_by: []
     acceptance:
       - rstest and insta snapshots lock IR JSON, caller split, ambiguity errors, and cascade order
       - schemas/config.cue and schemas/ir.cue validate cleanly with cue vet -c
@@ -123,6 +106,22 @@ queue:
     plan: openspec/changes/architecture-plan/proposal.md
 
 archive:
+  - id: KYU-002
+    title: Scaffold kyu workspace crates, codegen, schemas, and verctl config
+    scope: Cargo.toml, crates, codegen, schemas, generated/schemas, .config/ver.toml, .config/packslip.toml
+    outcome: >-
+      Bare kyu facade, domain crates under crates/kyu-*/, excluded codegen/,
+      CUE config/IR schemas, copier-managed deny_bans/feature_sets/generated_paths
+      (banning syn 1 and syn 2 by version and confining ctl-core to kyu-cli and
+      rscue-parser to kyu-pure through wrappers without wrapping quote or syn 3),
+      .config/ver.toml, .config/packslip.toml, and OIDC release.yml pass CI
+      without publishing empty namesquatting stubs.
+    plan: openspec/changes/architecture-plan/proposal.md
+    completed: 2026-12-29T01:07:58
+    evidence:
+      - 'PR #2 (https://github.com/victor-software-house/kyu/pull/2) merged to main at 4282ac2 with all checks green and zero open threads'
+    disposition: completed
+
   - id: KYU-001
     title: Approve locked kyu architecture, frontends, and crate layout
     scope: openspec, tasks.yaml, docs

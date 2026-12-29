@@ -1,0 +1,5 @@
+---
+source: crates/kyu-config/src/tests.rs
+expression: err.to_string()
+---
+invalid value `bogus` for `KYU_PRESET`: expected one of `serde`, `bok`

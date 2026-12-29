@@ -1,19 +1,10 @@
-//! Config knob enums and resolved [`Config`] struct.
+//! Config knob enums, resolved [`Config`], and [`ConfigLayer`] overlay.
 
 use crate::generated;
 
 /// Pure-Rust or Go extraction backend.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    derive(serde::Serialize, serde::Deserialize)
-)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    serde(rename_all = "kebab-case")
-)]
-#[cfg_attr(feature = "bok", derive(bok::EnumStr))]
-#[cfg_attr(all(feature = "bok", feature = "serde"), bok(serde))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, bok::EnumStr)]
+#[cfg_attr(feature = "serde", bok(serde))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(rename_all = "kebab-case"))]
 pub enum Backend {
@@ -25,17 +16,8 @@ pub enum Backend {
 }
 
 /// Base Rust derive preset.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    derive(serde::Serialize, serde::Deserialize)
-)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    serde(rename_all = "kebab-case")
-)]
-#[cfg_attr(feature = "bok", derive(bok::EnumStr))]
-#[cfg_attr(all(feature = "bok", feature = "serde"), bok(serde))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, bok::EnumStr)]
+#[cfg_attr(feature = "serde", bok(serde))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(rename_all = "kebab-case"))]
 pub enum Preset {
@@ -48,17 +30,8 @@ pub enum Preset {
 }
 
 /// Generated Rust output file layout.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    derive(serde::Serialize, serde::Deserialize)
-)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    serde(rename_all = "kebab-case")
-)]
-#[cfg_attr(feature = "bok", derive(bok::EnumStr))]
-#[cfg_attr(all(feature = "bok", feature = "serde"), bok(serde))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, bok::EnumStr)]
+#[cfg_attr(feature = "serde", bok(serde))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(rename_all = "kebab-case"))]
 pub enum Layout {
@@ -72,51 +45,28 @@ pub enum Layout {
 }
 
 /// Rust visibility applied to emitted items and fields.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    derive(serde::Serialize, serde::Deserialize)
-)]
-#[cfg_attr(feature = "bok", derive(bok::EnumStr))]
-#[cfg_attr(all(feature = "bok", feature = "serde"), bok(serde))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, bok::EnumStr)]
+#[cfg_attr(feature = "serde", bok(serde))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Visibility {
     /// Public (`pub`).
     #[default]
-    #[cfg_attr(all(feature = "serde", not(feature = "bok")), serde(rename = "pub"))]
-    #[cfg_attr(feature = "bok", bok(rename = "pub"))]
+    #[bok(rename = "pub")]
     #[cfg_attr(feature = "schema", schemars(rename = "pub"))]
     Pub,
     /// Crate-visible (`pub(crate)`).
-    #[cfg_attr(
-        all(feature = "serde", not(feature = "bok")),
-        serde(rename = "pub(crate)")
-    )]
-    #[cfg_attr(feature = "bok", bok(rename = "pub(crate)"))]
+    #[bok(rename = "pub(crate)")]
     #[cfg_attr(feature = "schema", schemars(rename = "pub(crate)"))]
     PubCrate,
     /// Module-private.
-    #[cfg_attr(
-        all(feature = "serde", not(feature = "bok")),
-        serde(rename = "private")
-    )]
-    #[cfg_attr(feature = "bok", bok(rename = "private"))]
+    #[bok(rename = "private")]
     #[cfg_attr(feature = "schema", schemars(rename = "private"))]
     Private,
 }
 
 /// Handling of closed `#Def` structs.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    derive(serde::Serialize, serde::Deserialize)
-)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    serde(rename_all = "kebab-case")
-)]
-#[cfg_attr(feature = "bok", derive(bok::EnumStr))]
-#[cfg_attr(all(feature = "bok", feature = "serde"), bok(serde))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, bok::EnumStr)]
+#[cfg_attr(feature = "serde", bok(serde))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(rename_all = "kebab-case"))]
 pub enum ClosedStructs {
@@ -128,17 +78,8 @@ pub enum ClosedStructs {
 }
 
 /// Handling of open (`...`) structs.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    derive(serde::Serialize, serde::Deserialize)
-)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    serde(rename_all = "kebab-case")
-)]
-#[cfg_attr(feature = "bok", derive(bok::EnumStr))]
-#[cfg_attr(all(feature = "bok", feature = "serde"), bok(serde))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, bok::EnumStr)]
+#[cfg_attr(feature = "serde", bok(serde))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(rename_all = "kebab-case"))]
 pub enum OpenStructs {
@@ -152,17 +93,8 @@ pub enum OpenStructs {
 }
 
 /// Strategy for Rust integer widths.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    derive(serde::Serialize, serde::Deserialize)
-)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    serde(rename_all = "kebab-case")
-)]
-#[cfg_attr(feature = "bok", derive(bok::EnumStr))]
-#[cfg_attr(all(feature = "bok", feature = "serde"), bok(serde))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, bok::EnumStr)]
+#[cfg_attr(feature = "serde", bok(serde))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(rename_all = "kebab-case"))]
 pub enum IntDefault {
@@ -176,106 +108,60 @@ pub enum IntDefault {
 }
 
 /// Owned Rust string type.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    derive(serde::Serialize, serde::Deserialize)
-)]
-#[cfg_attr(feature = "bok", derive(bok::EnumStr))]
-#[cfg_attr(all(feature = "bok", feature = "serde"), bok(serde))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, bok::EnumStr)]
+#[cfg_attr(feature = "serde", bok(serde))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum StringRepr {
     /// `String`.
     #[default]
-    #[cfg_attr(all(feature = "serde", not(feature = "bok")), serde(rename = "String"))]
-    #[cfg_attr(feature = "bok", bok(rename = "String"))]
+    #[bok(rename = "String")]
     #[cfg_attr(feature = "schema", schemars(rename = "String"))]
     OwnedString,
     /// `Box<str>`.
-    #[cfg_attr(
-        all(feature = "serde", not(feature = "bok")),
-        serde(rename = "Box<str>")
-    )]
-    #[cfg_attr(feature = "bok", bok(rename = "Box<str>"))]
+    #[bok(rename = "Box<str>")]
     #[cfg_attr(feature = "schema", schemars(rename = "Box<str>"))]
     BoxStr,
     /// `Arc<str>`.
-    #[cfg_attr(
-        all(feature = "serde", not(feature = "bok")),
-        serde(rename = "Arc<str>")
-    )]
-    #[cfg_attr(feature = "bok", bok(rename = "Arc<str>"))]
+    #[bok(rename = "Arc<str>")]
     #[cfg_attr(feature = "schema", schemars(rename = "Arc<str>"))]
     ArcStr,
 }
 
 /// Owned Rust bytes type.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    derive(serde::Serialize, serde::Deserialize)
-)]
-#[cfg_attr(feature = "bok", derive(bok::EnumStr))]
-#[cfg_attr(all(feature = "bok", feature = "serde"), bok(serde))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, bok::EnumStr)]
+#[cfg_attr(feature = "serde", bok(serde))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum BytesRepr {
     /// `Vec<u8>`.
     #[default]
-    #[cfg_attr(
-        all(feature = "serde", not(feature = "bok")),
-        serde(rename = "Vec<u8>")
-    )]
-    #[cfg_attr(feature = "bok", bok(rename = "Vec<u8>"))]
+    #[bok(rename = "Vec<u8>")]
     #[cfg_attr(feature = "schema", schemars(rename = "Vec<u8>"))]
     VecU8,
     /// `Box<[u8]>`.
-    #[cfg_attr(
-        all(feature = "serde", not(feature = "bok")),
-        serde(rename = "Box<[u8]>")
-    )]
-    #[cfg_attr(feature = "bok", bok(rename = "Box<[u8]>"))]
+    #[bok(rename = "Box<[u8]>")]
     #[cfg_attr(feature = "schema", schemars(rename = "Box<[u8]>"))]
     BoxSlice,
 }
 
-/// Sequence container representation.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    derive(serde::Serialize, serde::Deserialize)
-)]
-#[cfg_attr(feature = "bok", derive(bok::EnumStr))]
-#[cfg_attr(all(feature = "bok", feature = "serde"), bok(serde))]
+/// Sequence container type.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, bok::EnumStr)]
+#[cfg_attr(feature = "serde", bok(serde))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ListRepr {
     /// `Vec<T>`.
     #[default]
-    #[cfg_attr(all(feature = "serde", not(feature = "bok")), serde(rename = "Vec"))]
-    #[cfg_attr(feature = "bok", bok(rename = "Vec"))]
+    #[bok(rename = "Vec")]
     #[cfg_attr(feature = "schema", schemars(rename = "Vec"))]
     Vec,
     /// `Box<[T]>`.
-    #[cfg_attr(
-        all(feature = "serde", not(feature = "bok")),
-        serde(rename = "BoxSlice")
-    )]
-    #[cfg_attr(feature = "bok", bok(rename = "BoxSlice"))]
+    #[bok(rename = "BoxSlice")]
     #[cfg_attr(feature = "schema", schemars(rename = "BoxSlice"))]
     BoxSlice,
 }
 
 /// Bool setter style for `bok` builders and `With` methods.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    derive(serde::Serialize, serde::Deserialize)
-)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    serde(rename_all = "kebab-case")
-)]
-#[cfg_attr(feature = "bok", derive(bok::EnumStr))]
-#[cfg_attr(all(feature = "bok", feature = "serde"), bok(serde))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, bok::EnumStr)]
+#[cfg_attr(feature = "serde", bok(serde))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(rename_all = "kebab-case"))]
 pub enum BoolMode {
@@ -287,17 +173,8 @@ pub enum BoolMode {
 }
 
 /// Strategy for recursive schema cycles.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    derive(serde::Serialize, serde::Deserialize)
-)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    serde(rename_all = "kebab-case")
-)]
-#[cfg_attr(feature = "bok", derive(bok::EnumStr))]
-#[cfg_attr(all(feature = "bok", feature = "serde"), bok(serde))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, bok::EnumStr)]
+#[cfg_attr(feature = "serde", bok(serde))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(rename_all = "kebab-case"))]
 pub enum RecursiveMode {
@@ -311,17 +188,8 @@ pub enum RecursiveMode {
 }
 
 /// Strategy for optional and nullable (`null | T`) fields.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    derive(serde::Serialize, serde::Deserialize)
-)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    serde(rename_all = "kebab-case")
-)]
-#[cfg_attr(feature = "bok", derive(bok::EnumStr))]
-#[cfg_attr(all(feature = "bok", feature = "serde"), bok(serde))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, bok::EnumStr)]
+#[cfg_attr(feature = "serde", bok(serde))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(rename_all = "kebab-case"))]
 pub enum NullableOptional {
@@ -333,17 +201,8 @@ pub enum NullableOptional {
 }
 
 /// Validation code mode.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    derive(serde::Serialize, serde::Deserialize)
-)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    serde(rename_all = "kebab-case")
-)]
-#[cfg_attr(feature = "bok", derive(bok::EnumStr))]
-#[cfg_attr(all(feature = "bok", feature = "serde"), bok(serde))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, bok::EnumStr)]
+#[cfg_attr(feature = "serde", bok(serde))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(rename_all = "kebab-case"))]
 pub enum ValidationMode {
@@ -357,17 +216,8 @@ pub enum ValidationMode {
 }
 
 /// Behavior for a `CUE` rule that cannot map to Rust.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    derive(serde::Serialize, serde::Deserialize)
-)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    serde(rename_all = "kebab-case")
-)]
-#[cfg_attr(feature = "bok", derive(bok::EnumStr))]
-#[cfg_attr(all(feature = "bok", feature = "serde"), bok(serde))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, bok::EnumStr)]
+#[cfg_attr(feature = "serde", bok(serde))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schema", schemars(rename_all = "kebab-case"))]
 pub enum UnsupportedRule {
@@ -399,11 +249,18 @@ pub struct TargetSpec {
 }
 
 /// Resolved settings for extraction and Rust codegen.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, bok::With, bok::Partial)]
+#[bok(partial(name = "ConfigLayer", derive(Clone, Debug, PartialEq, Eq)))]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
+#[cfg_attr(
+    feature = "serde",
+    bok(partial(
+        derive(serde::Serialize, serde::Deserialize),
+        attr(serde(default, deny_unknown_fields))
+    ))
+)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "bok", derive(bok::With))]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "matches the four independent boolean knobs in schemas/config.cue"
@@ -413,6 +270,14 @@ pub struct Config {
     #[cfg_attr(
         feature = "serde",
         serde(rename = "config", default, skip_serializing_if = "Option::is_none")
+    )]
+    #[cfg_attr(
+        feature = "serde",
+        bok(partial(attr(serde(
+            rename = "config",
+            default,
+            skip_serializing_if = "Option::is_none"
+        ))))
     )]
     pub base_file: Option<String>,
     /// Extraction backend (`pure` or `go`).
@@ -431,12 +296,15 @@ pub struct Config {
     pub int_default: IntDefault,
     /// Owned string type.
     #[cfg_attr(feature = "serde", serde(rename = "string_type"))]
+    #[cfg_attr(feature = "serde", bok(partial(attr(serde(rename = "string_type")))))]
     pub string_repr: StringRepr,
     /// Owned bytes type.
     #[cfg_attr(feature = "serde", serde(rename = "bytes_type"))]
+    #[cfg_attr(feature = "serde", bok(partial(attr(serde(rename = "bytes_type")))))]
     pub bytes_repr: BytesRepr,
     /// Sequence list type.
     #[cfg_attr(feature = "serde", serde(rename = "list_type"))]
+    #[cfg_attr(feature = "serde", bok(partial(attr(serde(rename = "list_type")))))]
     pub list_repr: ListRepr,
     /// Bool setter mode under `preset = "bok"`.
     pub bool_mode: BoolMode,
@@ -491,5 +359,14 @@ impl Default for Config {
             header: Vec::new(),
             targets: Vec::new(),
         }
+    }
+}
+
+impl Config {
+    /// Resolves built-in defaults with an ordered list of [`ConfigLayer`]
+    /// overlays (later layers override earlier ones).
+    #[must_use]
+    pub fn resolve(layers: impl IntoIterator<Item = ConfigLayer>) -> Self {
+        layers.into_iter().fold(Self::default(), Self::with_partial)
     }
 }

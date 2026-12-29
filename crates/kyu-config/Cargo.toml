@@ -24,10 +24,10 @@ cue = ["std"]
 cargo-metadata = ["std", "toml"]
 serde = ["dep:serde", "serde?/std"]
 schema = ["dep:schemars", "std", "serde"]
-bok = ["dep:bok"]
 
 [dependencies]
-bok = { workspace = true, optional = true, features = ["enum-str", "with"] }
+bok = { workspace = true, features = ["enum-str", "partial", "with"] }
+kyu-ir = { workspace = true, features = ["std"] }
 schemars = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
@@ -38,7 +38,7 @@ vsh-serde-saphyr = { workspace = true, optional = true }
 [dev-dependencies]
 ctl-fixture.workspace = true
 indoc.workspace = true
-insta.workspace = true
+insta = { workspace = true, features = ["filters"] }
 rstest.workspace = true
 serde_json.workspace = true
 

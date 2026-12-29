@@ -1,0 +1,7 @@
+[[targets]]
+schema = "a/service.cue"
+out_dir = "generated"
+
+[[targets]]
+schema = "b/service.cue"
+out_dir = "generated"

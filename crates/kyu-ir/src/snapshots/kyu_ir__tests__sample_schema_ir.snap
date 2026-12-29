@@ -1,0 +1,160 @@
+---
+source: crates/kyu-ir/src/tests.rs
+expression: json
+---
+{
+  "ir_version": 1,
+  "cue_version": "v0.18.1",
+  "module_path": "example.com/service",
+  "packages": [
+    {
+      "name": "service",
+      "import_path": "example.com/service",
+      "docs": [
+        "Service runtime schema."
+      ]
+    }
+  ],
+  "definitions": {
+    "builtin.string": {
+      "id": "builtin.string",
+      "cue_path": "string",
+      "rust_stem": "String",
+      "shape": {
+        "shape": "primitive",
+        "scalar": "string",
+        "string_rules": {
+          "min_chars": 1,
+          "non_empty": true,
+          "patterns": [
+            "^[a-z][a-z0-9-]*$"
+          ]
+        }
+      }
+    },
+    "service.#Format": {
+      "id": "service.#Format",
+      "cue_path": "service.#Format",
+      "rust_stem": "Format",
+      "docs": [
+        "Output wire format."
+      ],
+      "attributes": [
+        {
+          "name": "rust",
+          "body": "aliases(yaml = \"yml\")"
+        }
+      ],
+      "shape": {
+        "shape": "disjunction",
+        "form": "string-enum",
+        "branches": [
+          {
+            "schema_id": "service.#Format.0",
+            "is_default": true,
+            "literal": {
+              "literal": "string",
+              "text": "json"
+            }
+          },
+          {
+            "schema_id": "service.#Format.1",
+            "is_default": false,
+            "literal": {
+              "literal": "string",
+              "text": "yaml"
+            }
+          }
+        ]
+      }
+    },
+    "service.#Service": {
+      "id": "service.#Service",
+      "cue_path": "service.#Service",
+      "rust_stem": "Service",
+      "docs": [
+        "API service config."
+      ],
+      "shape": {
+        "shape": "struct",
+        "openness": "closed",
+        "fields": [
+          {
+            "name": "port",
+            "schema_id": "service.#Service.port",
+            "optional": false,
+            "required": true,
+            "nullable": false,
+            "default_literal": {
+              "literal": "int",
+              "number": "8080"
+            },
+            "docs": [
+              "TCP port."
+            ]
+          },
+          {
+            "name": "host",
+            "schema_id": "builtin.string",
+            "optional": true,
+            "required": false,
+            "nullable": false,
+            "docs": [
+              "Optional host override."
+            ]
+          },
+          {
+            "name": "proxy",
+            "schema_id": "builtin.string",
+            "optional": false,
+            "required": true,
+            "nullable": true,
+            "docs": [
+              "Required nullable proxy."
+            ]
+          },
+          {
+            "name": "format",
+            "schema_id": "service.#Format",
+            "optional": false,
+            "required": true,
+            "nullable": false
+          }
+        ]
+      }
+    },
+    "service.#Service.port": {
+      "id": "service.#Service.port",
+      "cue_path": "service.#Service.port",
+      "rust_stem": "ServicePort",
+      "docs": [
+        "Listening TCP port."
+      ],
+      "span": {
+        "file": "schemas/service.cue",
+        "line": 5,
+        "column": 2,
+        "byte_start": 42,
+        "byte_end": 74
+      },
+      "shape": {
+        "shape": "primitive",
+        "scalar": "int",
+        "numeric_bounds": {
+          "int_min": {
+            "limit": "1",
+            "edge": "inclusive"
+          },
+          "int_max": {
+            "limit": "65535",
+            "edge": "inclusive"
+          }
+        }
+      }
+    }
+  },
+  "roots": [
+    "service.#Service"
+  ],
+  "diagnostics": []
+}

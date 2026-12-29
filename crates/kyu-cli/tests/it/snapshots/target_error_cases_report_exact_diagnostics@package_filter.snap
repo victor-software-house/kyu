@@ -1,0 +1,5 @@
+---
+source: crates/kyu-cli/tests/it/main.rs
+expression: err.to_string()
+---
+target `package` filter `service` for `a/service.cue` is not yet supported

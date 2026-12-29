@@ -1,0 +1,5 @@
+---
+source: crates/kyu-cli/tests/it/main.rs
+expression: err.to_string()
+---
+duplicate target output path `<ROOT>/generated/service.rs`

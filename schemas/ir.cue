@@ -2,16 +2,11 @@ package schemas
 
 // Source file location span in UTF-8 byte offsets and 1-based line/column coordinates.
 #SourceSpan: {
-	// Repository-relative or logical source path.
-	file!: string & !=""
-	// 1-based start line.
-	line!: int & >=1
-	// 1-based start column.
-	column!: int & >=1
-	// Start UTF-8 byte offset.
+	file!:       string & !=""
+	line!:       int & >=1
+	column!:     int & >=1
 	byte_start!: int & >=0
-	// Exclusive end UTF-8 byte offset.
-	byte_end!: int & >=byte_start
+	byte_end!:   int & >=byte_start
 }
 
 // Severity level for extraction diagnostics.
@@ -19,52 +14,209 @@ package schemas
 
 // Structured extraction diagnostic carried alongside the IR.
 #DiagnosticEntry: {
-	// Dot-namespaced machine code (`kyu.<domain>.<reason>`).
-	code!: string & !=""
-	// Severity level.
+	code!:     string & !=""
 	severity!: #DiagnosticSeverity
-	// Concise lowercase diagnostic message.
-	message!: string & !=""
-	// Optional source span.
-	span?: #SourceSpan
-	// Optional recovery hint.
-	hint?: string & !=""
+	message!:  string & !=""
+	span?:     #SourceSpan
+	hint?:     string & !=""
 }
 
-// Primitive scalar kind in CUE.
-#PrimitiveScalar: "bool" | "null" | "string" | "bytes" | "int" | "uint" | "float" | "number"
-
-// Struct openness model in CUE.
-#StructOpenness: "closed" | "open" | "closed_with_pattern"
-
-// One named field on a CUE struct definition.
-#Field: {
-	// Wire/CUE field name.
+// Unparsed CUE attribute preserved in the IR.
+#RawAttribute: {
 	name!: string & !=""
-	// Referenced `SchemaId` key in `Schema.definitions`.
-	schema_id!: string & !=""
-	// Optional marker (`?`).
-	optional!: bool
-	// Required marker (`!`).
-	required!: bool
-	// Explicit nullability (`null | T`), distinct from `optional`.
-	nullable!: bool
-	// Extracted doc comment lines.
-	docs?: [...string]
-	// Source location of the field declaration.
+	body!: string
 	span?: #SourceSpan
+}
+
+// Inclusive or exclusive numeric bound endpoint.
+#BoundEdge: "inclusive" | "exclusive"
+
+_i128Pattern: "^-?[0-9]{1,39}$"
+_u128Pattern: "^[0-9]{1,39}$"
+
+// Signed 128-bit integer encoded as a JSON int (`i64::MIN..=u64::MAX`) or
+// canonical base-10 string (`i128::MIN..=i128::MAX`).
+#WireI128: (int & >=-9223372036854775808 & <=18446744073709551615) | (string & =~_i128Pattern)
+
+// Unsigned 128-bit integer encoded as a JSON int (`0..=u64::MAX`) or canonical
+// base-10 string (`0..=u128::MAX`).
+#WireU128: (int & >=0 & <=18446744073709551615) | (string & =~_u128Pattern)
+
+// Signed 128-bit integer bound encoded as a JSON int or canonical base-10 string.
+#IntBound: {
+	limit!: #WireI128
+	edge!:  #BoundEdge
+}
+
+#FloatBound: {
+	limit!: string & !=""
+	edge!:  #BoundEdge
+}
+
+#NumericBounds: {
+	int_min?:   #IntBound
+	int_max?:   #IntBound
+	float_min?: #FloatBound
+	float_max?: #FloatBound
+}
+
+#StringRules: {
+	min_chars?:        int & >=0
+	max_chars?:        int & >=0
+	non_empty?:        bool
+	patterns?:         [...string]
+	negated_patterns?: [...string]
+}
+
+#ListRules: {
+	min_len?: int & >=0
+	max_len?: int & >=0
+	unique?:  bool
+}
+
+#Scalar: "bool" | "null" | "string" | "bytes" | "int" | "uint" | "float" | "number"
+
+#StructOpenness: "closed" | "open" | "closed-with-pattern"
+
+#DisjunctionForm: "string-enum" | "literal-enum" | "tagged-struct" | "nullable" | "untagged" | "mixed"
+
+#Literal: {
+	literal!: "null"
+} | {
+	literal!: "bool"
+	flag!:    bool
+} | {
+	literal!: "int"
+	number!:  #WireI128
+} | {
+	literal!: "uint"
+	number!:  #WireU128
+} | {
+	literal!: "float"
+	decimal!: string & !=""
+} | {
+	literal!: "string"
+	text!:    string
+} | {
+	literal!: "bytes"
+	bytes!:   [...(int & >=0 & <=255)]
+}
+
+#StructField: {
+	name!:            string & !=""
+	schema_id!:       string & !=""
+	optional!:        bool
+	required!:        bool
+	nullable!:        bool
+	default_literal?: #Literal
+	docs?:            [...string]
+	span?:            #SourceSpan
+	attributes?:      [...#RawAttribute]
+}
+
+#PatternConstraint: {
+	key_pattern?:  string
+	entry_schema!: string & !=""
+}
+
+#DisjunctionBranch: {
+	schema_id!:  string & !=""
+	is_default!: bool
+	literal?:    #Literal
+	docs?:       [...string]
+	attributes?: [...#RawAttribute]
+}
+
+#ConstraintRule: {
+	rule!:  "min-fields"
+	count!: int & >=0
+} | {
+	rule!:  "max-fields"
+	count!: int & >=0
+} | {
+	rule!: "raw-expr"
+	expr!: string & !=""
+}
+
+#Shape: {
+	shape!:          "primitive"
+	scalar!:         #Scalar
+	numeric_bounds?: #NumericBounds
+	string_rules?:   #StringRules
+} | {
+	shape!:   "literal"
+	literal!: #Literal
+} | {
+	shape!:      "struct"
+	openness!:   #StructOpenness
+	fields!:     [...#StructField]
+	patterns?:   [...#PatternConstraint]
+	embeddings?: [...(string & !="")]
+} | {
+	shape!:   "list"
+	element!: string & !=""
+	rules?:   #ListRules
+} | {
+	shape!:    "tuple"
+	elements!: [...(string & !="")]
+	tail?:     string & !=""
+} | {
+	shape!:        "map"
+	key_pattern?:  string
+	entry_schema!: string & !=""
+} | {
+	shape!:     "disjunction"
+	form!:      #DisjunctionForm
+	tag_field?: string & !=""
+	branches!:  [...#DisjunctionBranch]
+} | {
+	shape!:   "alias"
+	target!:  string & !=""
+	newtype!: bool
+} | {
+	shape!:  "ref"
+	target!: string & !=""
+} | {
+	shape!: "any"
+} | {
+	shape!: "constrained"
+	inner!: string & !=""
+	rules!: [...#ConstraintRule]
+}
+
+#PackageRecord: {
+	name!:        string & !=""
+	import_path!: string
+	docs?:        [...string]
+	attributes?:  [...#RawAttribute]
+}
+
+#Definition: {
+	id!:         string & !=""
+	cue_path!:   string & !=""
+	rust_stem!:  string & !=""
+	docs?:       [...string]
+	span?:       #SourceSpan
+	attributes?: [...#RawAttribute]
+	deprecated?: string
+	rules?:      [...#ConstraintRule]
+	shape!:      #Shape
 }
 
 // Versioned lossless Schema IR (`ir_version: 1`).
 #Schema: {
-	// Wire schema format version.
-	ir_version!: 1
-	// Evaluated CUE toolchain or language version tag.
+	ir_version!:  1
 	cue_version!: string & !=""
-	// CUE module path when loaded from a module.
 	module_path?: string
-	// Root definition IDs emitted by default.
-	roots!: [...(string & !="")]
-	// Diagnostics collected during extraction.
+	packages?:    [...#PackageRecord]
+	definitions?: [string]: #Definition
+	roots!:       [...(string & !="")]
 	diagnostics!: [...#DiagnosticEntry]
+}
+
+// Strict referential Schema IR validation extending `#Schema` with map-key to
+// `Definition.id` consistency (kept separate because `cue def --out jsonschema`
+// cannot export postfix label aliases).
+#SchemaStrict: #Schema & {
+	definitions?: {[string]~(ID,_): #Definition & {id: ID}}
 }
