@@ -1,0 +1,5 @@
+---
+source: crates/kyu-macros/src/tests.rs
+expression: rendered
+---
+:: core :: compile_error ! { "unknown `cue_include!` option `preset`; expected `file`" }

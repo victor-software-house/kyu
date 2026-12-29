@@ -31,6 +31,12 @@ kyu-emit = { workspace = true, features = ["serde"] }
 kyu-pure = { workspace = true, features = ["std"] }
 proc-macro2 = { workspace = true, features = ["proc-macro"] }
 quote = { workspace = true, features = ["proc-macro"] }
+syn = { workspace = true, features = ["parsing"] }
+
+[dev-dependencies]
+ctl-fixture.workspace = true
+insta = { workspace = true, features = ["filters"] }
+rstest.workspace = true
 
 [lints]
 workspace = true

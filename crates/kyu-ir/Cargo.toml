@@ -16,7 +16,7 @@ rustdoc-args = ["--cap-lints", "warn"]
 
 [features]
 default = ["std"]
-alloc = []
+alloc = ["serde?/alloc"]
 std = ["alloc", "serde?/std"]
 serde = ["dep:serde"]
 schema = ["dep:schemars", "std", "serde"]
@@ -28,6 +28,7 @@ schemars = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+insta.workspace = true
 rstest.workspace = true
 serde_json.workspace = true
 

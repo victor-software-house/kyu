@@ -1,11 +1,5 @@
 [codegen]
 description = "Regenerate kyu-config defaults and grammar modules from codegen/schema/"
-sources = [
-  "codegen/Cargo.*",
-  "codegen/schema/*.toml",
-  "codegen/src/**",
-]
-outputs = { auto = true }
 run = "cargo run --locked --manifest-path codegen/Cargo.toml"
 env = { CARGO_TARGET_DIR = "codegen/target" }
 

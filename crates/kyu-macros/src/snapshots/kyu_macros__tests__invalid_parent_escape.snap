@@ -1,0 +1,5 @@
+---
+source: crates/kyu-macros/src/tests.rs
+expression: rendered
+---
+:: core :: compile_error ! { "`file` path `../escape.cue` must be a non-empty path inside the crate root" }

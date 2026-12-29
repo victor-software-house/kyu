@@ -23,4 +23,7 @@ done < <(
   '
 )
 
+cargo check --locked --package kyu-ir --no-default-features --features alloc,serde
+cargo check --locked --package kyu-config --no-default-features --features schema,bok
+cargo check --locked --package kyu-cli --no-default-features --features go
 cargo check --locked --workspace --all-targets --all-features

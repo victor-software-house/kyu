@@ -36,8 +36,11 @@ toml = { workspace = true, optional = true }
 vsh-serde-saphyr = { workspace = true, optional = true }
 
 [dev-dependencies]
+ctl-fixture.workspace = true
 indoc.workspace = true
+insta.workspace = true
 rstest.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

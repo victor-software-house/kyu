@@ -82,7 +82,9 @@ impl ByteRange {
 /// Level of an extraction message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(rename_all = "lowercase"))]
 pub enum DiagnosticSeverity {
     /// Hard error.
     Error,
@@ -125,6 +127,7 @@ pub struct SourceSpan {
     /// Repo-relative or logical file path.
     pub file: String,
     /// Start line, column, and `UTF-8` byte range.
+    #[cfg_attr(feature = "serde", serde(flatten))]
     pub range: ByteRange,
 }
 
@@ -142,8 +145,16 @@ pub struct DiagnosticEntry {
     /// Short lowercase message.
     pub message: String,
     /// Optional source span.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
     pub span: Option<SourceSpan>,
     /// Optional fix hint.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
     pub hint: Option<String>,
 }
 
@@ -159,6 +170,10 @@ pub struct Schema {
     /// Evaluated `CUE` version label.
     pub cue_version: String,
     /// Optional `CUE` module path.
+    #[cfg_attr(
+        feature = "serde",
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
     pub module_path: Option<String>,
     /// Root item keys chosen for codegen.
     pub roots: Vec<SchemaId>,

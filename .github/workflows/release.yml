@@ -4,8 +4,6 @@ name: Release
 # Publishes strictly through crates.io OIDC trusted publishing and signs
 # packslip release tarballs into packslip.sigstore.json.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 concurrency:

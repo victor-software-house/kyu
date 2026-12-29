@@ -1,0 +1,5 @@
+---
+source: crates/kyu-macros/src/tests.rs
+expression: rendered
+---
+const _ : & [u8] = include_bytes ! ("<ROOT>/service.cue") ; # [doc = " Schema wire version captured during extraction."] pub const SCHEMA_IR_VERSION : u32 = 1u32 ; # [doc = " Whether doc-comment forwarding was active during codegen."] pub const EMIT_DOCS : bool = true ;

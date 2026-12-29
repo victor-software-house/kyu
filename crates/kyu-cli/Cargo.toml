@@ -54,7 +54,6 @@ kyu-emit = { workspace = true, features = ["serde"] }
 kyu-extract.workspace = true
 kyu-ir = { workspace = true, features = ["std", "serde"] }
 serde.workspace = true
-serde_json.workspace = true
 thiserror.workspace = true
 
 [target.'cfg(target_env = "musl")'.dependencies]
@@ -64,6 +63,7 @@ mimalloc.workspace = true
 ctl-fixture.workspace = true
 insta.workspace = true
 rstest.workspace = true
+serde_json.workspace = true
 
 [[test]]
 name = "it"

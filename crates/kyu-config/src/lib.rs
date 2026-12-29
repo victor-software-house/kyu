@@ -23,140 +23,24 @@
 
 #[rustfmt::skip]
 pub mod generated;
+mod knobs;
 
+pub use knobs::{
+    Backend, BoolMode, BytesRepr, ClosedStructs, Config, IntDefault, Layout, ListRepr,
+    NullableOptional, OpenStructs, Preset, RecursiveMode, StringRepr, TargetSpec, UnsupportedRule,
+    ValidationMode, Visibility,
+};
 use thiserror::Error;
 #[cfg(feature = "toml")]
 use toml::de::Error as TomlError;
-
-/// Extraction backend selection.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    derive(serde::Serialize, serde::Deserialize)
-)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    serde(rename_all = "kebab-case")
-)]
-#[cfg_attr(feature = "bok", derive(bok::EnumStr))]
-#[cfg_attr(all(feature = "bok", feature = "serde"), bok(serde))]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum Backend {
-    /// Pure-Rust declarative frontend (`kyu-pure`).
-    #[default]
-    Pure,
-    /// Opt-in source-built Go `cuelang.org/go` frontend (`kyu-go`).
-    Go,
-}
-
-/// Base Rust derive preset.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    derive(serde::Serialize, serde::Deserialize)
-)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    serde(rename_all = "kebab-case")
-)]
-#[cfg_attr(feature = "bok", derive(bok::EnumStr))]
-#[cfg_attr(all(feature = "bok", feature = "serde"), bok(serde))]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum Preset {
-    /// Plain `serde` structs and enums.
-    #[default]
-    Serde,
-    /// First-class `bok` derives (`EnumStr`, `Builder`, `With`, `Getter`,
-    /// `Partial`).
-    Bok,
-}
-
-/// Validation code generation mode.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    derive(serde::Serialize, serde::Deserialize)
-)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    serde(rename_all = "kebab-case")
-)]
-#[cfg_attr(feature = "bok", derive(bok::EnumStr))]
-#[cfg_attr(all(feature = "bok", feature = "serde"), bok(serde))]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum ValidationMode {
-    /// Emit no runtime validation wrappers or derives.
-    #[default]
-    None,
-    /// Emit `garde` validation attributes and derives.
-    Garde,
-    /// Emit zero-dependency `TryFrom` validated newtypes.
-    Newtype,
-}
-
-/// Boolean setter policy for generated `bok` builders and `With` methods.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    derive(serde::Serialize, serde::Deserialize)
-)]
-#[cfg_attr(
-    all(feature = "serde", not(feature = "bok")),
-    serde(rename_all = "kebab-case")
-)]
-#[cfg_attr(feature = "bok", derive(bok::EnumStr))]
-#[cfg_attr(all(feature = "bok", feature = "serde"), bok(serde))]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum BoolMode {
-    /// Zero-argument flag toggles (`foo()` / `without_foo()`).
-    #[default]
-    Flag,
-    /// Explicit `bool` parameter setter (`foo(bool)`).
-    Param,
-}
-
-/// Resolved configuration controlling extraction and Rust code emission.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "serde", serde(default, deny_unknown_fields))]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "bok", derive(bok::With))]
-pub struct Config {
-    /// Extraction backend (`pure` or `go`).
-    pub backend: Backend,
-    /// Base derive preset (`serde` or `bok`).
-    pub preset: Preset,
-    /// Runtime validation strategy.
-    pub validation: ValidationMode,
-    /// Boolean setter policy under `preset = "bok"`.
-    pub bool_mode: BoolMode,
-    /// Emit `#[derive(schemars::JsonSchema)]` on generated types.
-    pub schemars: bool,
-    /// Forward `CUE` comments to Rust `///` doc comments.
-    pub emit_docs: bool,
-    /// Emit defaults from `*default | ...` disjunctions.
-    pub emit_defaults: bool,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            backend: Backend::Pure,
-            preset: Preset::Serde,
-            validation: ValidationMode::None,
-            bool_mode: BoolMode::Flag,
-            schemars: generated::DEFAULT_SCHEMARS,
-            emit_docs: generated::DEFAULT_EMIT_DOCS,
-            emit_defaults: generated::DEFAULT_EMIT_DEFAULTS,
-        }
-    }
-}
 
 /// Errors produced while discovering, parsing, or validating `kyu` config.
 #[derive(Debug, Error)]
 pub enum ConfigError {
     /// Multiple sibling standalone config files exist at the same scope.
-    #[error("ambiguous config files at the same scope: {first} and {second}")]
+    #[error(
+        "ambiguous config files at the same scope: `{first}` and `{second}`; pass `--config` or set `config`"
+    )]
     AmbiguousFile {
         /// First discovered config file path.
         first: String,
@@ -166,7 +50,7 @@ pub enum ConfigError {
     /// Failed to decode a `TOML` config document.
     #[cfg(feature = "toml")]
     #[cfg_attr(docsrs, doc(cfg(feature = "toml")))]
-    #[error("failed to parse TOML config: {source}")]
+    #[error("failed to parse `TOML` config: {source}")]
     ParseToml {
         /// Underlying `toml` decode error.
         #[source]
@@ -175,7 +59,7 @@ pub enum ConfigError {
     /// Failed to decode a `YAML` config document.
     #[cfg(feature = "yaml")]
     #[cfg_attr(docsrs, doc(cfg(feature = "yaml")))]
-    #[error("failed to parse YAML config: {source}")]
+    #[error("failed to parse `YAML` config: {source}")]
     ParseYaml {
         /// Underlying `serde_saphyr` decode error.
         #[source]
@@ -184,7 +68,7 @@ pub enum ConfigError {
     /// Failed to decode a `JSON` config document.
     #[cfg(feature = "json")]
     #[cfg_attr(docsrs, doc(cfg(feature = "json")))]
-    #[error("failed to parse JSON config: {source}")]
+    #[error("failed to parse `JSON` config: {source}")]
     ParseJson {
         /// Underlying `serde_json` decode error.
         #[source]

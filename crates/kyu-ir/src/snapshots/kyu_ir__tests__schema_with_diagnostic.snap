@@ -1,0 +1,25 @@
+---
+source: crates/kyu-ir/src/tests.rs
+expression: json
+---
+{
+  "ir_version": 1,
+  "cue_version": "pure",
+  "roots": [
+    "#Config"
+  ],
+  "diagnostics": [
+    {
+      "code": "kyu.pure.warning",
+      "severity": "warning",
+      "message": "sample warning",
+      "span": {
+        "file": "service.cue",
+        "line": 2,
+        "column": 5,
+        "byte_start": 10,
+        "byte_end": 18
+      }
+    }
+  ]
+}

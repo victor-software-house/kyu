@@ -1,3 +1,5 @@
+#[cfg(all(feature = "alloc", feature = "serde"))]
+use insta::assert_snapshot;
 use rstest::rstest;
 
 use super::*;
@@ -26,10 +28,21 @@ fn empty_schema_uses_current_ir_version() {
 
 #[cfg(all(feature = "alloc", feature = "serde"))]
 #[rstest]
-fn schema_round_trips_through_json() {
+fn schema_round_trips_through_json_matching_ir_contract() {
     let mut schema = Schema::empty("pure");
     schema.roots.push(SchemaId::new("#Config"));
-    let json = serde_json::to_string(&schema).expect("schema should serialize");
+    schema.diagnostics.push(DiagnosticEntry {
+        code: String::from("kyu.pure.warning"),
+        severity: DiagnosticSeverity::Warning,
+        message: String::from("sample warning"),
+        span: Some(SourceSpan {
+            file: String::from("service.cue"),
+            range: ByteRange::new(2, 5, 10, 18),
+        }),
+        hint: None,
+    });
+    let json = serde_json::to_string_pretty(&schema).expect("schema should serialize");
     let decoded: Schema = serde_json::from_str(&json).expect("schema should deserialize");
     assert_eq!(decoded, schema);
+    assert_snapshot!("schema_with_diagnostic", json);
 }

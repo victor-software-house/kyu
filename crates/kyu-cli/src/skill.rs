@@ -39,8 +39,8 @@ pub fn doc() -> SkillDoc {
         commands_slot;
 
         examples {
-            "Generate Rust modules from configured targets" => "kyu generate",
-            "Fail when generated Rust modules differ from schemas" => "kyu check",
+            "Generate a Rust module from a schema" => "kyu generate --schema schemas/service.cue --out src/generated.rs",
+            "Fail when a generated Rust module differs from its schema" => "kyu check --schema schemas/service.cue --out src/generated.rs",
             "Inspect extracted schema IR as JSON" => "kyu ir schemas/service.cue --format json",
             "Generate zsh shell completions" => "kyu completion zsh",
         }

@@ -409,7 +409,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b67d3d2e287e4b86c10b3f3b641033d1f89b74bdb39d05f34952e2b9a6fe21cd"
 dependencies = [
  "once_cell",
+ "regex",
  "similar",
+ "strip-ansi-escapes",
  "tempfile",
 ]
 
@@ -466,7 +468,9 @@ name = "kyu-config"
 version = "0.0.0"
 dependencies = [
  "bok",
+ "ctl-fixture",
  "indoc",
+ "insta",
  "rstest",
  "schemars",
  "serde",
@@ -517,6 +521,7 @@ name = "kyu-ir"
 version = "0.0.0"
 dependencies = [
  "bok",
+ "insta",
  "rstest",
  "schemars",
  "serde",
@@ -527,11 +532,15 @@ dependencies = [
 name = "kyu-macros"
 version = "0.0.0"
 dependencies = [
+ "ctl-fixture",
+ "insta",
  "kyu-config",
  "kyu-emit",
  "kyu-pure",
  "proc-macro2",
  "quote",
+ "rstest",
+ "syn",
 ]
 
 [[package]]
@@ -932,6 +941,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
+name = "strip-ansi-escapes"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2a8f8038e7e7969abb3f1b7c2a811225e9296da208539e0f79c5251d6cac0025"
+dependencies = [
+ "vte",
+]
+
+[[package]]
 name = "syn"
 version = "3.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1081,6 +1099,15 @@ dependencies = [
  "granit-parser",
  "serde_core",
  "smallvec",
+]
+
+[[package]]
+name = "vte"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "231fdcd7ef3037e8330d8e17e61011a2c244126acc0a982f4040ac3f9f0bc077"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

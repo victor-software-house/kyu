@@ -52,6 +52,9 @@ pub struct GenerateArgs {
     /// Input `CUE` schema file path.
     #[arg(long, value_name = "PATH")]
     pub schema: Option<PathBuf>,
+    /// Destination Rust file path to write.
+    #[arg(long, value_name = "PATH")]
+    pub out: Option<PathBuf>,
 }
 
 /// Options for `kyu check`.
@@ -60,6 +63,9 @@ pub struct CheckArgs {
     /// Input `CUE` schema file path.
     #[arg(long, value_name = "PATH")]
     pub schema: Option<PathBuf>,
+    /// Existing generated Rust file path to verify against.
+    #[arg(long, value_name = "PATH")]
+    pub out: Option<PathBuf>,
 }
 
 /// Options for `kyu ir`.
