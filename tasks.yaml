@@ -3,8 +3,22 @@ schema_version: 6
 style:
   timezone: "-03:00"
 prefix: KYU
-active: KYU-008
+active: null
 queue:
+  - id: KYU-010
+    title: Emit unsupported_constraint warning for multi-kind validator conjunctions
+    scope: crates/kyu-go/extractor
+    outcome: >-
+      Conjunctions made solely of multi-kind validators such as matchN(1, [int,
+      string]) & matchN(1, [string, bool]) emit kyu.go.unsupported_constraint diagnostics
+      before falling back to AnyShape.
+    blocked_by: []
+    acceptance:
+      - Multi-kind validator conjunctions emit kyu.go.unsupported_constraint in go:verify tests
+    links:
+      - https://github.com/victor-software-house/kyu/pull/12#discussion_r5087924861
+
+archive:
   - id: KYU-008
     title: Add cue vet round-trip suite, CLI releases, and graduate 0.0.1
     scope: tests, .github/workflows, docs
@@ -14,15 +28,14 @@ queue:
       linux-x64-musl, linux-arm64-musl, darwin-arm64 with
       share/skills/kyu/SKILL.md and share/usage/kyu.kdl), and graduates 0.0.1
       via verctl OIDC trusted publishing across every workspace crate.
-    blocked_by: []
-    acceptance:
-      - Valid and invalid fixture round-trips match between Rust and cue vet
-      - Release workflow publishes checksum-verified CLI tarballs and 0.0.1 crates
-    plan: openspec/changes/architecture-plan/proposal.md
+    plan: openspec/changes/archive/2026-12-29-architecture-plan/proposal.md
     notes:
       - '2026-12-29 12:16, Includes deferred PR #9 low-severity follow-up: prefix outer tuple[i] / tuple[..] positions on nested garde unmapped rules.'
+    completed: 2026-12-29T13:42:12
+    evidence:
+      - 'Merged PR #12 (5c088ef), shipped v0.0.1-rc.3 in PR #13 (run 52562258999), and promoted PR #14 (e0ed89f) to v0.0.1 (run 52565167478) with all 5 signed packslip archives and 9 crates verified via OIDC.'
+    disposition: completed
 
-archive:
   - id: KYU-007
     title: Build kyu CLI, pure-Rust kyu-macros, build-rs, and *_tool.cue
     scope: crates/kyu-cli, crates/kyu-macros, crates/kyu
@@ -36,7 +49,7 @@ archive:
       (zero Go/FFI, CompleteWithBraces, const _: fn() probes); kyu adds opt-in
       build-rs and a *_tool.cue recipe. Newly implemented crates bootstrap once
       at 0.0.0 and release on 0.0.1-rc.*.
-    plan: openspec/changes/architecture-plan/proposal.md
+    plan: openspec/changes/archive/2026-12-29-architecture-plan/proposal.md
     completed: 2026-12-29T12:16:40
     evidence:
       - 'Merged PR #9 (9dd915c) and shipped in v0.0.1-rc.2 via OIDC (PR #11, 1785598, run 52532277709).'
@@ -49,7 +62,7 @@ archive:
       Composable presets emit bok EnumStr with single-source serde, Copy
       as_str(self), aliases, Builder, With, Getter, and Partial alongside
       garde, TryFrom newtype, and schemars derives on the 0.0.1-rc.* train.
-    plan: openspec/changes/architecture-plan/proposal.md
+    plan: openspec/changes/archive/2026-12-29-architecture-plan/proposal.md
     notes:
       - '2026-12-29 06:34, Includes 4 deferred PR #5 Round-3 follow-ups: explicit Shape::Disjunction rejection in newtype and nullable alias defaults, and per-target provenance markers in kyu::codegen stale-file pruning.'
     completed: 2026-12-29T12:16:40
@@ -67,7 +80,7 @@ archive:
       local token-authenticated release:bootstrap runs once per implemented
       crate (skipping published crates) at 0.0.0 with trustpub_only enabled,
       then CI OIDC cuts 0.0.1-rc.1.
-    plan: openspec/changes/architecture-plan/proposal.md
+    plan: openspec/changes/archive/2026-12-29-architecture-plan/proposal.md
     notes:
       - '2026-12-29 04:50, Includes 4 deferred PR #4 conjunction.rs follow-ups: stem recompute on rehome, resolved equal-ID nullability/default checks, speculative UnsupportedDynamic cache guard, and recursive disjunction default fitting without dangling synthetic IDs.'
     completed: 2026-12-29T08:00:50
@@ -86,7 +99,7 @@ archive:
       frozen 3-function c-archive C ABI (zero prebuilt build.rs downloads,
       macOS frameworks, DOCS_RS stub ABI); kyu-extract unifies both and wires
       CUE config loading.
-    plan: openspec/changes/architecture-plan/proposal.md
+    plan: openspec/changes/archive/2026-12-29-architecture-plan/proposal.md
     completed: 2026-12-29T04:50:05
     evidence:
       - 'PR #4 (https://github.com/victor-software-house/kyu/pull/4) merged to main at cd1a2e1 with all checks green; 4 narrow conjunction.rs follow-ups deferred to KYU-005'
@@ -101,7 +114,7 @@ archive:
       standalone .config/kyu.*, .kyu.*, kyu.* only; Cargo.toml metadata only
       for in-code helpers) across TOML/YAML/JSON and @rust(...) attributes.
       CUE config loading lands in KYU-004.
-    plan: openspec/changes/architecture-plan/proposal.md
+    plan: openspec/changes/archive/2026-12-29-architecture-plan/proposal.md
     completed: 2026-12-29T02:01:55
     evidence:
       - 'PR #3 (https://github.com/victor-software-house/kyu/pull/3) merged to main at 67afc4b with all checks green and zero open threads'
@@ -117,7 +130,7 @@ archive:
       rscue-parser to kyu-pure through wrappers without wrapping quote or syn 3),
       .config/ver.toml, .config/packslip.toml, and OIDC release.yml pass CI
       without publishing empty namesquatting stubs.
-    plan: openspec/changes/architecture-plan/proposal.md
+    plan: openspec/changes/archive/2026-12-29-architecture-plan/proposal.md
     completed: 2026-12-29T01:07:58
     evidence:
       - 'PR #2 (https://github.com/victor-software-house/kyu/pull/2) merged to main at 4282ac2 with all checks green and zero open threads'
@@ -136,7 +149,7 @@ archive:
       - PR #1 merged at 83e99d0; all CI checks passed with zero open threads
     links:
       - https://github.com/victor-software-house/kyu/pull/1
-    plan: openspec/changes/architecture-plan/proposal.md
+    plan: openspec/changes/archive/2026-12-29-architecture-plan/proposal.md
 
 horizon:
   - id: KYU-009
@@ -151,4 +164,4 @@ horizon:
       Start after 0.0.1 graduates and real consumer schemas prove whether to
       grow kyu-pure in-house or fork and trim rscue-evaluator with feature-gated
       loading and preserved doc comments.
-    plan: openspec/changes/architecture-plan/research.md
+    plan: openspec/changes/archive/2026-12-29-architecture-plan/research.md

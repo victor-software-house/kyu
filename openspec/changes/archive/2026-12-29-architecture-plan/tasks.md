@@ -72,14 +72,16 @@ Never compile Rust on macOS laptops.
 
 - [x] `KYU-008.1` Add end-to-end `cue vet` round-trip tests covering valid and invalid payloads across every preset against real Go `CUE`.
   Verify: CI validates every fixture round-trip cleanly.
-  - 2026-12-29 UTC: Added [`vet_roundtrip.rs`][vet-roundtrip] exercising live `cue_include!` presets, bad-input parity, `schemars` `$defs`, `garde` parity, and dynamic Go `list` validators.
-- [ ] `KYU-008.2` Ship signed `packslip` `kyu` CLI GitHub Releases (`linux-x64`, `linux-arm64`, `linux-x64-musl`, `linux-arm64-musl`, `darwin-arm64` bundling `share/skills/kyu/SKILL.md` and `share/usage/kyu.kdl`) and cut `0.0.1` via `verctl` `OIDC`.
+  - 2026-12-29 UTC: Added [`vet_roundtrip.rs`][vet-roundtrip] in [PR #12][pr-12] (`5c088ef`) exercising live `cue_include!` presets, bad-input parity, `schemars` `$defs`, `garde` parity, and dynamic Go `list` validators.
+- [x] `KYU-008.2` Ship signed `packslip` `kyu` CLI GitHub Releases (`linux-x64`, `linux-arm64`, `linux-x64-musl`, `linux-arm64-musl`, `darwin-arm64` bundling `share/skills/kyu/SKILL.md` and `share/usage/kyu.kdl`) and cut `0.0.1` via `verctl` `OIDC`.
   Verify: release workflow ships signed CLI tarballs and verified `0.0.1` crates.io packages.
+  - 2026-12-29 UTC: Shipped `v0.0.1-rc.3` in [PR #13][pr-13] ([run `52562258999`][run-52562258999]).
+    Promoted [PR #14][pr-14] (`e0ed89f`) to [`v0.0.1`][rel-v001] in [run `52565167478`][run-52565167478] with all five signed `packslip` tarballs and `mise run check:registry` green across all 9 crates.
 
-[tasks]: ../../../tasks.yaml
+[tasks]: ../../../../tasks.yaml
 [research]: research.md
 [verctl-repo]: https://github.com/victor-software-house/verctl
-[vet-roundtrip]: ../../../crates/kyu/tests/it/vet_roundtrip.rs
+[vet-roundtrip]: ../../../../crates/kyu/tests/it/vet_roundtrip.rs
 [pr-1]: https://github.com/victor-software-house/kyu/pull/1
 [pr-2]: https://github.com/victor-software-house/kyu/pull/2
 [pr-3]: https://github.com/victor-software-house/kyu/pull/3
@@ -89,5 +91,11 @@ Never compile Rust on macOS laptops.
 [pr-8]: https://github.com/victor-software-house/kyu/pull/8
 [pr-9]: https://github.com/victor-software-house/kyu/pull/9
 [pr-11]: https://github.com/victor-software-house/kyu/pull/11
+[pr-12]: https://github.com/victor-software-house/kyu/pull/12
+[pr-13]: https://github.com/victor-software-house/kyu/pull/13
+[pr-14]: https://github.com/victor-software-house/kyu/pull/14
+[rel-v001]: https://github.com/victor-software-house/kyu/releases/tag/v0.0.1
 [run-52505390223]: https://github.com/victor-software-house/kyu/actions/runs/52505390223
 [run-52532277709]: https://github.com/victor-software-house/kyu/actions/runs/52532277709
+[run-52562258999]: https://github.com/victor-software-house/kyu/actions/runs/52562258999
+[run-52565167478]: https://github.com/victor-software-house/kyu/actions/runs/52565167478
