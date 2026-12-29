@@ -2,14 +2,17 @@
 
 use std::collections::BTreeSet;
 
-use kyu_ir::{RawAttribute, SchemaId, Shape, SourceSpan, StructOpenness, StructShape};
+use kyu_ir::{Literal, RawAttribute, SchemaId, Shape, SourceSpan, StructOpenness, StructShape};
 use rscue_core::Span;
 use rscue_parser::{BinaryOp, ExprId};
 
 use super::{CollapseMode, LoweredExpr, PureLowerer, StructDefault, compound::pattern_entry_id};
 use crate::{
     PureExtractError,
-    unify::{Nullability, intersect_nullable, unify_non_struct_shapes},
+    unify::{
+        LiteralFit, Nullability, check_literal_against_shape, intersect_nullable,
+        unify_non_struct_shapes,
+    },
 };
 
 impl PureLowerer<'_> {
@@ -60,10 +63,74 @@ impl PureLowerer<'_> {
                 self.unify_shapes_in_ctx(path_id, &and_prefix, acc.shape, next.shape, &src_span)?;
             acc.nullable = nullable;
         }
+        if let Some(lit) = acc.default_literal.clone() {
+            let nullability =
+                if acc.nullable { Nullability::Nullable } else { Nullability::NonNull };
+            if !self.default_still_fits(path_id, &lit, &acc.shape, nullability)? {
+                acc.default_literal = None;
+            }
+        }
         if let Shape::Struct(ref mut st) = acc.shape {
             self.rehome_struct_children(path_id, &and_prefix, st);
         }
         Ok(acc)
+    }
+
+    pub(super) fn literal_fits_shape(
+        &mut self,
+        path_id: &SchemaId,
+        literal: &Literal,
+        shape: &Shape,
+    ) -> Result<LiteralFit, PureExtractError> {
+        let Shape::Ref { target } = shape else {
+            return Ok(check_literal_against_shape(literal, shape));
+        };
+        let mut seen = BTreeSet::new();
+        let mut cur = target.clone();
+        while seen.insert(cur.clone()) {
+            let next_shape = match self.schema.definition(&cur).map(|d| d.shape.clone()) {
+                Some(shape) => Some(shape),
+                None => {
+                    let fit_prefix = format!("{}.$fit.", path_id.as_str());
+                    let scratch_id = SchemaId::new(format!("{fit_prefix}0"));
+                    let expanded =
+                        self.try_expand_top_def(&scratch_id, &cur, CollapseMode::Standalone)?;
+                    self.schema
+                        .definitions
+                        .retain(|id, _| !id.as_str().starts_with(&fit_prefix));
+                    expanded.map(|exp| exp.shape)
+                }
+            };
+            match next_shape {
+                Some(Shape::Ref { target: next }) => cur = next,
+                Some(resolved) => return Ok(check_literal_against_shape(literal, &resolved)),
+                None => return Ok(LiteralFit::Mismatch),
+            }
+        }
+        Ok(LiteralFit::Mismatch)
+    }
+
+    fn default_still_fits(
+        &mut self,
+        path_id: &SchemaId,
+        literal: &Literal,
+        shape: &Shape,
+        nullability: Nullability,
+    ) -> Result<bool, PureExtractError> {
+        if matches!(literal, Literal::Null) {
+            return Ok(matches!(nullability, Nullability::Nullable)
+                || matches!(
+                    shape,
+                    Shape::Any
+                        | Shape::Literal {
+                            literal: Literal::Null
+                        }
+                ));
+        }
+        Ok(matches!(
+            self.literal_fits_shape(path_id, literal, shape)?,
+            LiteralFit::Fits
+        ))
     }
 
     fn try_expand_top_def(
@@ -110,6 +177,40 @@ impl PureLowerer<'_> {
         Ok(Some(expanded))
     }
 
+    fn resolve_field_shape(
+        &mut self,
+        schema_id: &SchemaId,
+        scratch_id: &SchemaId,
+        span: &SourceSpan,
+    ) -> Result<Shape, PureExtractError> {
+        let mut seen = BTreeSet::new();
+        let mut cur = schema_id.clone();
+        while seen.insert(cur.clone()) {
+            let next_shape = match self.schema.definition(&cur).map(|d| d.shape.clone()) {
+                Some(shape) => Some(shape),
+                None => self
+                    .try_expand_top_def(scratch_id, &cur, CollapseMode::Standalone)?
+                    .map(|exp| exp.shape),
+            };
+            match next_shape {
+                Some(Shape::Ref { target }) => cur = target,
+                Some(shape) => return Ok(shape),
+                None => {
+                    return Err(PureExtractError::UnsupportedDynamic {
+                        file: self.file_name.to_owned(),
+                        detail: format!("unification with unresolved `{}`", cur.as_str()),
+                        span: Some(span.clone()),
+                    });
+                }
+            }
+        }
+        Err(PureExtractError::UnsupportedDynamic {
+            file: self.file_name.to_owned(),
+            detail: format!("cyclic field unification at `{}`", schema_id.as_str()),
+            span: Some(span.clone()),
+        })
+    }
+
     fn unify_shapes_in_ctx(
         &mut self,
         path_id: &SchemaId,
@@ -143,15 +244,13 @@ impl PureLowerer<'_> {
         };
         for incoming in right.fields {
             if let Some(existing) = left.fields.iter_mut().find(|f| f.name == incoming.name) {
-                let left_shape = self
-                    .schema
-                    .definition(&existing.schema_id)
-                    .map_or(Shape::Any, |d| d.shape.clone());
-                let right_shape = self
-                    .schema
-                    .definition(&incoming.schema_id)
-                    .map_or(Shape::Any, |d| d.shape.clone());
                 let merged_id = SchemaId::new(format!("{}.{}", path_id.as_str(), existing.name));
+                let left_scratch = SchemaId::new(format!("{and_prefix}lhs.{}", existing.name));
+                let right_scratch = SchemaId::new(format!("{and_prefix}rhs.{}", existing.name));
+                let left_shape =
+                    self.resolve_field_shape(&existing.schema_id, &left_scratch, span)?;
+                let right_shape =
+                    self.resolve_field_shape(&incoming.schema_id, &right_scratch, span)?;
                 let merged_shape = self.unify_shapes_in_ctx(
                     &merged_id,
                     and_prefix,
@@ -172,6 +271,16 @@ impl PureLowerer<'_> {
                 if incoming.default_literal.is_some() {
                     existing.default_literal = incoming.default_literal;
                 }
+                if let Some(lit) = existing.default_literal.clone() {
+                    let nullability = if existing.nullable {
+                        Nullability::Nullable
+                    } else {
+                        Nullability::NonNull
+                    };
+                    if !self.default_still_fits(&merged_id, &lit, &merged_shape, nullability)? {
+                        existing.default_literal = None;
+                    }
+                }
                 if existing.docs.is_empty() {
                     existing.docs = incoming.docs;
                 }
@@ -184,11 +293,13 @@ impl PureLowerer<'_> {
                     field_attrs,
                 );
                 if old_left.as_str().starts_with(and_prefix) && old_left != existing.schema_id {
-                    let _ = self.schema.definitions.remove(&old_left);
+                    self.remove_subtree(&old_left);
                 }
                 if old_right.as_str().starts_with(and_prefix) && old_right != existing.schema_id {
-                    let _ = self.schema.definitions.remove(&old_right);
+                    self.remove_subtree(&old_right);
                 }
+                self.remove_subtree(&left_scratch);
+                self.remove_subtree(&right_scratch);
             } else {
                 left.fields.push(incoming);
             }
@@ -202,7 +313,40 @@ impl PureLowerer<'_> {
                 left.embeddings.push(emb);
             }
         }
+        self.rehome_struct_children(path_id, and_prefix, &mut left);
         Ok(left)
+    }
+
+    fn remove_subtree(&mut self, root_id: &SchemaId) {
+        let dot_prefix = format!("{}.", root_id.as_str());
+        self.schema
+            .definitions
+            .retain(|id, _| id != root_id && !id.as_str().starts_with(&dot_prefix));
+    }
+
+    fn rehome_subtree(&mut self, old_root: &SchemaId, new_root: &SchemaId) {
+        if old_root == new_root {
+            return;
+        }
+        let old_str = old_root.as_str();
+        let new_str = new_root.as_str();
+        let dot_prefix = format!("{old_str}.");
+        let keys: Vec<SchemaId> = self
+            .schema
+            .definitions
+            .keys()
+            .filter(|id| *id == old_root || id.as_str().starts_with(&dot_prefix))
+            .cloned()
+            .collect();
+        for old_key in keys {
+            if let Some(mut def) = self.schema.definitions.remove(&old_key) {
+                let new_key = rewrite_schema_id(&old_key, old_str, new_str);
+                def.id = new_key.clone();
+                new_key.as_str().clone_into(&mut def.cue_path);
+                rewrite_shape_prefix(&mut def.shape, old_str, new_str);
+                self.schema.insert_definition(def);
+            }
+        }
     }
 
     fn rehome_struct_children(
@@ -214,24 +358,75 @@ impl PureLowerer<'_> {
         for field in &mut st.fields {
             if field.schema_id.as_str().starts_with(and_prefix) {
                 let target_id = SchemaId::new(format!("{}.{}", path_id.as_str(), field.name));
-                if let Some(mut def) = self.schema.definitions.remove(&field.schema_id) {
-                    def.id = target_id.clone();
-                    target_id.as_str().clone_into(&mut def.cue_path);
-                    self.schema.insert_definition(def);
-                    field.schema_id = target_id;
-                }
+                self.rehome_subtree(&field.schema_id, &target_id);
+                field.schema_id = target_id;
             }
         }
         for (idx, pattern) in st.patterns.iter_mut().enumerate() {
             if pattern.entry_schema.as_str().starts_with(and_prefix) {
                 let target_id = pattern_entry_id(path_id, idx);
-                if let Some(mut def) = self.schema.definitions.remove(&pattern.entry_schema) {
-                    def.id = target_id.clone();
-                    target_id.as_str().clone_into(&mut def.cue_path);
-                    self.schema.insert_definition(def);
-                    pattern.entry_schema = target_id;
-                }
+                self.rehome_subtree(&pattern.entry_schema, &target_id);
+                pattern.entry_schema = target_id;
             }
         }
+    }
+}
+
+fn rewrite_schema_id(id: &SchemaId, old_prefix: &str, new_prefix: &str) -> SchemaId {
+    id.as_str().strip_prefix(old_prefix).map_or_else(
+        || id.clone(),
+        |rest| {
+            if rest.is_empty() || rest.starts_with('.') {
+                SchemaId::new(format!("{new_prefix}{rest}"))
+            } else {
+                id.clone()
+            }
+        },
+    )
+}
+
+fn rewrite_shape_prefix(shape: &mut Shape, old_prefix: &str, new_prefix: &str) {
+    match shape {
+        Shape::Struct(st) => {
+            for field in &mut st.fields {
+                field.schema_id = rewrite_schema_id(&field.schema_id, old_prefix, new_prefix);
+            }
+            for pattern in &mut st.patterns {
+                pattern.entry_schema =
+                    rewrite_schema_id(&pattern.entry_schema, old_prefix, new_prefix);
+            }
+        }
+        Shape::List(list) => {
+            list.element = rewrite_schema_id(&list.element, old_prefix, new_prefix);
+        }
+        Shape::Tuple(tuple) => {
+            for elem in &mut tuple.elements {
+                *elem = rewrite_schema_id(elem, old_prefix, new_prefix);
+            }
+            if let Some(ref mut tail) = tuple.tail {
+                *tail = rewrite_schema_id(tail, old_prefix, new_prefix);
+            }
+        }
+        Shape::Map(map) => {
+            map.entry_schema = rewrite_schema_id(&map.entry_schema, old_prefix, new_prefix);
+        }
+        Shape::Disjunction(disj) => {
+            for branch in &mut disj.branches {
+                branch.schema_id = rewrite_schema_id(&branch.schema_id, old_prefix, new_prefix);
+            }
+        }
+        Shape::Alias { target, newtype: _ } | Shape::Ref { target } => {
+            *target = rewrite_schema_id(target, old_prefix, new_prefix);
+        }
+        Shape::Constrained { inner, rules: _ } => {
+            *inner = rewrite_schema_id(inner, old_prefix, new_prefix);
+        }
+        Shape::Primitive {
+            scalar: _,
+            numeric_bounds: _,
+            string_rules: _,
+        }
+        | Shape::Literal { literal: _ }
+        | Shape::Any => {}
     }
 }

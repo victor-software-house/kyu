@@ -258,11 +258,12 @@ fn normalize_json_float(raw: &str) -> String {
         |(m, e)| (m, "e", e),
     );
     let mut out = String::with_capacity(cleaned.len() + 2);
-    if mantissa.starts_with('.') {
+    let trimmed = mantissa.trim_start_matches('0');
+    if trimmed.is_empty() || trimmed.starts_with('.') {
         out.push('0');
     }
-    out.push_str(mantissa);
-    if mantissa.ends_with('.') {
+    out.push_str(trimmed);
+    if trimmed.ends_with('.') {
         out.push('0');
     }
     out.push_str(exp_sep);

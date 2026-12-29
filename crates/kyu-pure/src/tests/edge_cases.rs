@@ -307,3 +307,94 @@ fn deduplicates_repeated_conjunction_references_without_exponential_blowup() {
         .expect("deduplicated conjunction chain must finish quickly");
     assert!(schema.definition(&SchemaId::new("#A25")).is_some());
 }
+
+#[rstest]
+fn folds_default_against_forward_ref_and_drops_eliminated_conjunction_defaults() {
+    let src = indoc! {"
+        #Svc: {
+            port: *8080 | #Port
+            bad_port: (*8080 | int) & >9000
+            non_null: (*null | string) & string
+        }
+        #Port: int & >=1 & <=65535
+    "};
+    let schema = PureExtractor::new()
+        .extract_source("ref_default.cue", src)
+        .expect("ref default and conjunction default pruning should succeed");
+    let Shape::Struct(ref svc) = schema
+        .definition(&SchemaId::new("#Svc"))
+        .expect("#Svc")
+        .shape
+    else {
+        panic!("expected struct");
+    };
+    let port = svc.fields.iter().find(|f| f.name == "port").expect("port");
+    assert_eq!(port.schema_id, SchemaId::new("#Port"));
+    assert_eq!(port.default_literal, Some(Literal::Int { number: 8080 }));
+
+    let bad = svc
+        .fields
+        .iter()
+        .find(|f| f.name == "bad_port")
+        .expect("bad_port");
+    assert_eq!(bad.default_literal, None);
+
+    let non_null = svc
+        .fields
+        .iter()
+        .find(|f| f.name == "non_null")
+        .expect("non_null");
+    assert!(!non_null.nullable);
+    assert_eq!(non_null.default_literal, None);
+}
+
+#[rstest]
+fn unifies_forward_ref_struct_fields_and_rehomes_nested_children_without_and_prefix() {
+    let src = indoc! {"
+        #B: #A & {
+            p: >0
+            extra: string
+        }
+        #A: {
+            p: #Port
+            nested: {
+                x: int
+            }
+        }
+        #Port: int & <=65535
+    "};
+    let schema = PureExtractor::new()
+        .extract_source("rehome.cue", src)
+        .expect("forward ref field unification and nested rehoming should succeed");
+
+    for id in schema.definitions.keys() {
+        assert!(
+            !id.as_str().contains(".$and."),
+            "temporary $and prefix leaked into published IR id `{}`",
+            id.as_str()
+        );
+    }
+
+    let Shape::Struct(ref b) = schema.definition(&SchemaId::new("#B")).expect("#B").shape else {
+        panic!("expected struct #B");
+    };
+    let p_field = b.fields.iter().find(|f| f.name == "p").expect("p field");
+    let Shape::Primitive {
+        scalar: Scalar::Int,
+        numeric_bounds: Some(ref bounds),
+        string_rules: None,
+    } = schema.definition(&p_field.schema_id).expect("p def").shape
+    else {
+        panic!("expected unified bounded int for #B.p");
+    };
+    assert_eq!(bounds.int_min.map(|m| m.limit), Some(0));
+    assert_eq!(bounds.int_max.map(|m| m.limit), Some(65535));
+
+    let nested = b
+        .fields
+        .iter()
+        .find(|f| f.name == "nested")
+        .expect("nested field");
+    assert_eq!(nested.schema_id, SchemaId::new("#B.nested"));
+    assert!(schema.definition(&SchemaId::new("#B.nested.x")).is_some());
+}

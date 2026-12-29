@@ -388,8 +388,11 @@ fn lowers_tuples_with_optional_tail_and_shorthand_labels() {
         dot_exp: 1.e2
         neg_lead: -.5
         neg_trail: -1.
+        lead_zero: 072.40
+        lead_zero_frac: 00.5
+        zero_dot: 0.
     "##},
-    r##"{"header":["line\t1","quote \"ok\"","slash \\ end","\u0007"],"count":-42,"ratio":-1.5,"positive":7,"defaulted":true,"float_val":25.5,"empty":null,"quoted-key":false,"_quoted":1,"#quoted":2,"dot_lead":0.5,"dot_trail":1.0,"dot_exp":1.0e2,"neg_lead":-0.5,"neg_trail":-1.0}"##
+    r##"{"header":["line\t1","quote \"ok\"","slash \\ end","\u0007"],"count":-42,"ratio":-1.5,"positive":7,"defaulted":true,"float_val":25.5,"empty":null,"quoted-key":false,"_quoted":1,"#quoted":2,"dot_lead":0.5,"dot_trail":1.0,"dot_exp":1.0e2,"neg_lead":-0.5,"neg_trail":-1.0,"lead_zero":72.40,"lead_zero_frac":0.5,"zero_dot":0.0}"##
 )]
 fn eval_concrete_json_renders_declarative_cue(#[case] src: &str, #[case] expected_json: &str) {
     let json = eval_concrete_json("kyu.cue", src).expect("concrete CUE should render to JSON");

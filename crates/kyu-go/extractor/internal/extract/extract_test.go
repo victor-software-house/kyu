@@ -469,6 +469,66 @@ func TestDispatchBoundsAndErrors(t *testing.T) {
 		}
 	})
 
+	t.Run("does not alias imported definition to same-named local definition", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		modDir := filepath.Join(dir, "cue.mod")
+		pkgDir := filepath.Join(dir, "sub")
+		if err := os.MkdirAll(modDir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(pkgDir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(modDir, "module.cue"), []byte(heredoc.Doc(`
+			module: "example.com/demo@v0"
+			language: {
+				version: "v0.18.0"
+			}
+		`)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(pkgDir, "sub.cue"), []byte(heredoc.Doc(`
+			package sub
+			#Service: {
+				remote_port: int
+			}
+		`)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "main.cue"), []byte(heredoc.Doc(`
+			package app
+			import "example.com/demo/sub"
+			#Service: {
+				local_name: string
+			}
+			#Holder: {
+				ext: sub.#Service
+			}
+		`)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		schema, err := extract.Dir(t.Context(), dir, "app")
+		if err != nil {
+			t.Fatalf("Dir failed: %v", err)
+		}
+		holder, ok := schema.Definitions["app.#Holder"].Shape.(ir.StructShape)
+		if !ok || len(holder.Fields) != 1 {
+			t.Fatalf("unexpected #Holder shape: %#v", schema.Definitions["app.#Holder"].Shape)
+		}
+		if holder.Fields[0].SchemaID == "app.#Service" {
+			t.Fatalf("imported sub.#Service must not resolve to local app.#Service")
+		}
+		extDef, exists := schema.Definitions[holder.Fields[0].SchemaID]
+		if !exists {
+			t.Fatalf("missing definition for %s", holder.Fields[0].SchemaID)
+		}
+		extStruct, ok := extDef.Shape.(ir.StructShape)
+		if !ok || len(extStruct.Fields) != 1 || extStruct.Fields[0].Name != "remote_port" {
+			t.Fatalf("expected imported sub.#Service struct with remote_port, got %#v", extDef.Shape)
+		}
+	})
+
 	t.Run("expired deadline returns timeout error", func(t *testing.T) {
 		t.Parallel()
 		synctest.Test(t, func(t *testing.T) {

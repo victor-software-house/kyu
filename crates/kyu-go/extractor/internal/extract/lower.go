@@ -32,6 +32,7 @@ type loweredValue struct {
 type lowerer struct {
 	ctx       context.Context
 	pkgName   string
+	root      cue.Value
 	schema    ir.Schema
 	rootNames map[string]struct{}
 	depth     int
@@ -57,6 +58,7 @@ func (l *lowerer) lowerRoot(root cue.Value) error {
 	if err := checkDeadline(l.ctx); err != nil {
 		return err
 	}
+	l.root = root
 	iter, err := root.Fields(cue.Definitions(true), cue.Optional(true))
 	if err != nil {
 		return cueErr("kyu.go.eval_error", err)
@@ -140,18 +142,17 @@ func (l *lowerer) reclassifyDisjunctions() {
 
 func (l *lowerer) refTarget(v cue.Value, pathID string) (string, bool) {
 	refRoot, refPath := v.ReferencePath()
-	if !refRoot.Exists() {
+	if !refRoot.Exists() || len(refRoot.Path().Selectors()) != 0 {
 		return "", false
 	}
-	if len(refRoot.Path().Selectors()) != 0 {
+	if !samePackageRoot(l.root, refRoot) {
 		return "", false
 	}
 	sels := refPath.Selectors()
 	if len(sels) != 1 {
 		return "", false
 	}
-	sel := sels[0]
-	name, ok := selectorName(sel)
+	name, ok := selectorName(sels[0])
 	if !ok {
 		return "", false
 	}
@@ -163,6 +164,15 @@ func (l *lowerer) refTarget(v cue.Value, pathID string) (string, bool) {
 		return "", false
 	}
 	return target, true
+}
+
+func samePackageRoot(localRoot, refRoot cue.Value) bool {
+	localInst := localRoot.BuildInstance()
+	refInst := refRoot.BuildInstance()
+	if localInst != nil || refInst != nil {
+		return localInst == refInst
+	}
+	return localRoot.Source() == refRoot.Source()
 }
 
 func selectorName(sel cue.Selector) (string, bool) {

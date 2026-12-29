@@ -19,7 +19,7 @@ use super::{
 use crate::{
     PureExtractError,
     literal::to_rust_stem,
-    unify::{LiteralFit, check_literal_against_shape, classify_disjunction},
+    unify::{LiteralFit, classify_disjunction},
 };
 
 impl PureLowerer<'_> {
@@ -61,7 +61,7 @@ impl PureLowerer<'_> {
         }
 
         if matches!(collapse_mode, CollapseMode::StructField)
-            && let Some(collapsed) = try_collapse_binary_disjunction(&lowered_arms)
+            && let Some(collapsed) = self.try_collapse_binary_disjunction(path_id, &lowered_arms)?
         {
             return Ok(collapsed);
         }
@@ -390,6 +390,52 @@ impl PureLowerer<'_> {
             tail,
         })))
     }
+    fn try_collapse_binary_disjunction(
+        &mut self,
+        path_id: &SchemaId,
+        arms: &[(SchemaId, bool, LoweredExpr, Vec<RawAttribute>)],
+    ) -> Result<Option<LoweredExpr>, PureExtractError> {
+        let [(_, def_a, low_a, _), (_, def_b, low_b, _)] = arms else {
+            return Ok(None);
+        };
+        let mark_a = if *def_a { DefaultMark::Marked } else { DefaultMark::Plain };
+        let mark_b = if *def_b { DefaultMark::Marked } else { DefaultMark::Plain };
+        self.collapse_pair(path_id, mark_a, low_a, low_b)?
+            .map_or_else(
+                || self.collapse_pair(path_id, mark_b, low_b, low_a),
+                |collapsed| Ok(Some(collapsed)),
+            )
+    }
+
+    fn collapse_pair(
+        &mut self,
+        path_id: &SchemaId,
+        first_mark: DefaultMark,
+        first: &LoweredExpr,
+        second: &LoweredExpr,
+    ) -> Result<Option<LoweredExpr>, PureExtractError> {
+        if matches!(first_mark, DefaultMark::Marked)
+            && let Shape::Literal { literal } = &first.shape
+            && !matches!(second.shape, Shape::Literal { literal: _ })
+        {
+            if is_null_shape(&first.shape) && !is_null_shape(&second.shape) {
+                Ok(Some(
+                    second.clone().with_default(literal.clone()).into_nullable(),
+                ))
+            } else if matches!(
+                self.literal_fits_shape(path_id, literal, &second.shape)?,
+                LiteralFit::Fits
+            ) {
+                Ok(Some(second.clone().with_default(literal.clone())))
+            } else {
+                Ok(None)
+            }
+        } else if is_null_shape(&first.shape) && !is_null_shape(&second.shape) {
+            Ok(Some(second.clone().into_nullable()))
+        } else {
+            Ok(None)
+        }
+    }
 }
 
 pub(super) fn pattern_entry_id(parent_id: &SchemaId, pattern_idx: usize) -> SchemaId {
@@ -404,41 +450,4 @@ pub(super) fn pattern_entry_id(parent_id: &SchemaId, pattern_idx: usize) -> Sche
 enum DefaultMark {
     Marked,
     Plain,
-}
-
-fn try_collapse_binary_disjunction(
-    arms: &[(SchemaId, bool, LoweredExpr, Vec<RawAttribute>)],
-) -> Option<LoweredExpr> {
-    let [(_, def_a, low_a, _), (_, def_b, low_b, _)] = arms else {
-        return None;
-    };
-    let mark_a = if *def_a { DefaultMark::Marked } else { DefaultMark::Plain };
-    let mark_b = if *def_b { DefaultMark::Marked } else { DefaultMark::Plain };
-    collapse_pair(mark_a, low_a, low_b).or_else(|| collapse_pair(mark_b, low_b, low_a))
-}
-
-fn collapse_pair(
-    first_mark: DefaultMark,
-    first: &LoweredExpr,
-    second: &LoweredExpr,
-) -> Option<LoweredExpr> {
-    if matches!(first_mark, DefaultMark::Marked)
-        && let Shape::Literal { literal } = &first.shape
-        && !matches!(second.shape, Shape::Literal { literal: _ })
-    {
-        if is_null_shape(&first.shape) && !is_null_shape(&second.shape) {
-            Some(second.clone().with_default(literal.clone()).into_nullable())
-        } else if matches!(
-            check_literal_against_shape(literal, &second.shape),
-            LiteralFit::Fits
-        ) {
-            Some(second.clone().with_default(literal.clone()))
-        } else {
-            None
-        }
-    } else if is_null_shape(&first.shape) && !is_null_shape(&second.shape) {
-        Some(second.clone().into_nullable())
-    } else {
-        None
-    }
 }
