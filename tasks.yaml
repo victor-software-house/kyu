@@ -55,7 +55,7 @@ queue:
     title: Build kyu-pure and opt-in source-built kyu-go v0.18.1 frontends
     scope: crates/kyu-pure, crates/kyu-go, crates/kyu-extract, crates/kyu-config
     outcome: >-
-      kyu-pure parses and lowers declarative CUE schemas in pure Rust over
+      kyu-pure parses and extracts declarative CUE schemas in pure Rust over
       private rscue-parser and rscue-core (~16 crates, zero Go/FFI) with
       File.comments doc extraction and kyu.pure.unsupported_dynamic errors;
       kyu-go compiles checked-in Go v0.18.1 source into a frozen 3-function

@@ -1,7 +1,7 @@
 # kyu
 
 Lossless `CUE` to Rust code generation.
-Its name is the Japanese phonetic キュー for `CUE`.
+`kyu` comes from キュー, the Japanese phonetic spelling of `CUE`.
 
 `kyu` turns `CUE` schemas straight into Rust structs, enums, defaults, and validators without going through JSON Schema.
 It keeps closed versus open structs, `#Def` types, `*default | ...` defaults, disjunctions, bounds, regex rules, doc comments, and `@rust(...)` attributes.

@@ -6,10 +6,10 @@ Define the pure-Rust declarative frontend (`kyu-pure`), the opt-in source-built 
 
 ### Requirement: Pure-Rust declarative `CUE` extraction
 
-`kyu-pure` SHALL parse and lower declarative `CUE` schemas in pure Rust over private `rscue-parser` and `rscue-core` with zero Go, zero foreign function interface (`FFI`), and zero network crates.
+`kyu-pure` SHALL parse and extract declarative `CUE` schemas in pure Rust over private `rscue-parser` and `rscue-core` with zero Go, zero foreign function interface (`FFI`), and zero network crates.
 It SHALL attach doc comments from `File.comments` and fail with `kyu.pure.unsupported_dynamic` on comprehensions, `OCI` imports, or stdlib calls.
 
-#### Scenario: Lower declarative schema without Go
+#### Scenario: Extract declarative schema without Go
 
 - **WHEN** `kyu-pure` extracts a `#Config` definition with doc comments, defaults, bounds, and `@rust(...)`
 - **THEN** it returns `Schema` (`ir_version: 1`) matching `kyu-go` without invoking Go

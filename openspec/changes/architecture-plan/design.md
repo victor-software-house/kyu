@@ -12,7 +12,7 @@ They lose `CUE` packages, `#Def` closed structs, `*default | ...` defaults, boun
 `kyu` uses a lossless three-stage pipeline.
 It never shells out to a `cue` CLI and never fetches opaque prebuilt binaries in `build.rs`.
 
-First, either `kyu-pure` (pure Rust) or opt-in `kyu-go` (source-built Go [`cuelang.org/go/cue`][cue-go] v0.18.1) lowers schemas into a versioned intermediate representation (`IR`).
+First, either `kyu-pure` (pure Rust) or opt-in `kyu-go` (source-built Go [`cuelang.org/go/cue`][cue-go] v0.18.1) extracts schemas into a versioned intermediate representation (`IR`).
 Next, caller-scoped config and `@rust(...)` tags resolve all naming, type, and preset knobs.
 Finally, a Rust 2024 emitter writes lint-clean code via `quote`, `syn 3`, and `prettyplease`.
 
@@ -38,7 +38,7 @@ The same `kyu` name covers crates, the CLI binary (`kyu`), config files (`.confi
 | `codegen/` | `kyu-codegen` | Excluded pure-Rust internal codegen (`publish = false`) |
 
 `kyu` publishes zero empty namesquatting stubs.
-Each crate bootstraps at `0.0.0` only after its own working code lands.
+Each crate bootstraps at `0.0.0` only after working code lands in that crate.
 
 ## Two in-process frontends (zero shelling out)
 
@@ -185,7 +185,7 @@ Composable presets:
 
 4. **JSON Schema (opt-in):** `schemars 1.2.3` derives.
 
-Unlowered rules follow `unsupported_rule = "warn" | "error" | "comment"`.
+Unsupported rules follow `unsupported_rule = "warn" | "error" | "comment"`.
 
 ## Caller-scoped config discovery and `@rust(...)`
 

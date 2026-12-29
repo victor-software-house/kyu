@@ -5,7 +5,7 @@ Survey date: 2026-12-28.
 
 ## Existing crates and `libcue` survey
 
-Every existing `CUE`-related repository and crates.io family was inspected at its source commit before locking the `kyu` architecture.
+Every existing `CUE`-related repository and crates.io family was inspected at a pinned commit before locking the `kyu` architecture.
 
 ### 1. `lipnitsk/libcue` and `cue` (`mistydemeo/libcue.rs`)
 
@@ -18,8 +18,8 @@ Every existing `CUE`-related repository and crates.io family was inspected at it
 - **Source:** [`cue-lang/libcue`][cue-libcue] ([`go.mod`][cue-libcue-gomod], [`cue.h`][cue-libcue-h]).
 - **Role:** Experimental C `ABI` wrapper over Go `cuelang.org/go` (`-buildmode=c-archive` or `c-shared`).
 - **Rejected because:**
-  - Its own README warns of constant churn and breakage.
-  - Its `go.mod` sits at `cuelang.org/go v0.15.3` (three minor versions behind `v0.18.1`, last commit 2025-12-30).
+  - The README warns of constant churn and breakage.
+  - `go.mod` sits at `cuelang.org/go v0.15.3` (three minor versions behind `v0.18.1`, last commit 2025-12-30).
   - `cue.h` exposes only ~20 runtime handle functions (`cue_newctx`, `cue_compile_string`, `cue_compile_bytes`, `cue_unify`, `cue_lookup_string`, primitive codecs, `cue_dec_json`, `cue_validate`, `cue_default`, `cue_attrs`).
   - It lacks `cue/load` package and module loading, struct field iteration, `Doc()` doc comments, `Expr()` bound and disjunction decomposition, and `Pos()` source spans.
 
@@ -28,7 +28,7 @@ Every existing `CUE`-related repository and crates.io family was inspected at it
 - **Source:** [`Mr-Leshiy/cue-rs`][mr-leshiy] ([`build.rs`][mr-leshiy-build], [`src/value.rs`][mr-leshiy-value]; 1.1k downloads, `MIT OR Apache-2.0`).
 - **Role:** Thin Rust bindings over `cue-lang/libcue` exposing `Ctx` and `Value`.
 - **Rejected because:** Inherits every `cue-lang/libcue` schema-inspection gap and cannot extract definitions, bounds, disjunctions, docs, or spans.
-- **Lesson kept:** Its [`build.rs`][mr-leshiy-build] confirmed that linking a Go `c-archive` on macOS requires `CoreFoundation` and `Security` frameworks, and that `DOCS_RS` builds must bypass `go build`.
+- **Lesson kept:** The [`build.rs`][mr-leshiy-build] script confirmed that linking a Go `c-archive` on macOS requires `CoreFoundation` and `Security` frameworks, and that `DOCS_RS` builds must bypass `go build`.
 
 ### 4. `zendev-lab/cue` (`cue-core`, `cue-cli 0.2.1`)
 

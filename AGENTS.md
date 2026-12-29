@@ -1,7 +1,7 @@
 # `kyu` agent guide
 
 `kyu` generates Rust 2024 code from `CUE` schemas.
-It lowers schemas into a versioned intermediate representation (`IR`).
+It extracts schemas into a versioned intermediate representation (`IR`).
 It ships both a pure-Rust frontend and an opt-in Go [`cuelang.org/go/cue`][cue-go] v0.18.1 frontend.
 The emitter uses `quote`, `syn 3`, and `prettyplease`, plus [`bok`][bok-repo] `0.0.5` presets.
 
