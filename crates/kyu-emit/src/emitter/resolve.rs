@@ -30,6 +30,23 @@ impl ModuleEmitter<'_> {
         hint_name: &str,
         inline_notes: &mut Vec<String>,
     ) -> Result<TokenStream, EmitError> {
+        let def =
+            self.schema
+                .definition(target_id)
+                .ok_or_else(|| EmitError::MissingDefinition {
+                    id: target_id.as_str().to_owned(),
+                })?;
+        if parse_rust_attributes(AttrScope::Definition, &def.attributes)?.skip {
+            return Err(EmitError::InvalidOverride {
+                path: def.cue_path.clone(),
+                detail: format!(
+                    "definition `{}` is marked `@rust(skip)` and cannot be referenced without `@rust(type = ...)`",
+                    def.cue_path
+                ),
+                span: def.span.clone(),
+            });
+        }
+
         if let Some(name) = self.type_names.get(target_id).cloned() {
             if let Some(owner) = self.root_owners.get(target_id)
                 && *owner != self.current_module_stem
@@ -45,12 +62,6 @@ impl ModuleEmitter<'_> {
             return Ok(quote! { #ident });
         }
 
-        let def =
-            self.schema
-                .definition(target_id)
-                .ok_or_else(|| EmitError::MissingDefinition {
-                    id: target_id.as_str().to_owned(),
-                })?;
         if matches!(def.shape, Shape::Struct(_) | Shape::Disjunction(_)) {
             let name = self
                 .emit_definition(target_id, Some(hint_name))?

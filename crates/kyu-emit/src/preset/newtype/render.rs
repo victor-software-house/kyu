@@ -7,12 +7,14 @@ use kyu_ir::BoundEdge;
 use proc_macro2::{Ident, Literal as ProcLiteral, TokenStream};
 use quote::quote;
 
-use super::{NewtypeCopy, NewtypeEmitContext};
+use super::{NewtypeCopy, NewtypeEmitContext, check_float_bounds};
 use crate::{
     EmitError,
     naming::make_type_ident,
     preset::{append_extra_derives, is_schemars},
-    rust_syntax::{TraitCaps, UsedImport, deprecated_attr_tokens, doc_attr_tokens},
+    rust_syntax::{
+        TraitCaps, UsedImport, deprecated_attr_tokens, doc_attr_tokens, parse_derive_path,
+    },
 };
 
 /// Ordering capabilities of a scalar inner type.
@@ -61,6 +63,28 @@ pub(super) enum SchemaConstraints {
     },
 }
 
+impl SchemaConstraints {
+    /// Returns `true` when the inner Rust type's `Default::default()` satisfies
+    /// the wrapper's runtime validation bounds.
+    fn allows_default(&self) -> bool {
+        match self {
+            Self::IntRange { min, max } => {
+                min.is_none_or(|lo| 0 >= lo) && max.is_none_or(|hi| 0 <= hi)
+            }
+            Self::FloatRange { min, max } => check_float_bounds(0.0, *min, *max),
+            Self::StringLen {
+                min_chars,
+                max_chars: _,
+            } => min_chars.is_none_or(|lo| lo == 0),
+            Self::List {
+                min_len,
+                max_len: _,
+                unique: _,
+            } => min_len.is_none_or(|lo| lo == 0),
+        }
+    }
+}
+
 /// Shared metadata for rendering a validated newtype struct and its error type.
 pub(super) struct NewtypeRenderSpec<'a> {
     pub(super) ctx: &'a NewtypeEmitContext<'a>,
@@ -87,11 +111,12 @@ pub(super) fn render_copy_scalar_newtype(
         ctx.config,
     );
     let deprecated = deprecated_attr_tokens(ctx.def.deprecated.as_deref());
+    let expect_deprecated = expect_deprecated_attr(ctx.def.deprecated.as_deref());
     let err_doc = format!(" Validation error for [`{}`].", ctx.type_name);
     let display_fmt = format!("{} {{}} violates {}", ctx.type_name, spec.summary);
     imports.insert(UsedImport::Fmt);
     imports.insert(UsedImport::StdError);
-    let derives = wrapper_derives(ctx, ord, NewtypeCopy::Copy, imports)?;
+    let derives = wrapper_derives(spec, ord, NewtypeCopy::Copy, imports)?;
     let err_derives = match ord {
         ScalarOrd::Total => quote! { #[derive(Clone, Copy, Debug, PartialEq, Eq)] },
         ScalarOrd::Float => quote! { #[derive(Clone, Copy, Debug, PartialEq)] },
@@ -130,6 +155,7 @@ pub(super) fn render_copy_scalar_newtype(
             }
         },
         quote! {
+            #expect_deprecated
             impl #ident {
                 /// Returns the validated inner value.
                 #[must_use]
@@ -140,6 +166,7 @@ pub(super) fn render_copy_scalar_newtype(
             }
         },
         quote! {
+            #expect_deprecated
             impl TryFrom<#inner_ty> for #ident {
                 type Error = #err_ident;
 
@@ -153,6 +180,7 @@ pub(super) fn render_copy_scalar_newtype(
             }
         },
         quote! {
+            #expect_deprecated
             impl From<#ident> for #inner_ty {
                 fn from(value: #ident) -> Self {
                     value.0
@@ -191,11 +219,12 @@ pub(super) fn render_string_newtype(
         ctx.config,
     );
     let deprecated = deprecated_attr_tokens(ctx.def.deprecated.as_deref());
+    let expect_deprecated = expect_deprecated_attr(ctx.def.deprecated.as_deref());
     let err_doc = format!(" Validation error for [`{}`].", ctx.type_name);
     let display_fmt = format!("{} length {{}} violates {}", ctx.type_name, spec.summary);
     imports.insert(UsedImport::Fmt);
     imports.insert(UsedImport::StdError);
-    let derives = wrapper_derives(ctx, ScalarOrd::Total, NewtypeCopy::Owned, imports)?;
+    let derives = wrapper_derives(spec, ScalarOrd::Total, NewtypeCopy::Owned, imports)?;
     let serde_attr = serde_try_from_attr(spec.inner_str);
     let vis = ctx.vis;
     let inner_ty = spec.inner_ty;
@@ -230,6 +259,7 @@ pub(super) fn render_string_newtype(
             }
         },
         quote! {
+            #expect_deprecated
             impl #ident {
                 /// Returns the validated string slice.
                 #[must_use]
@@ -246,6 +276,7 @@ pub(super) fn render_string_newtype(
             }
         },
         quote! {
+            #expect_deprecated
             impl TryFrom<#inner_ty> for #ident {
                 type Error = #err_ident;
 
@@ -260,6 +291,7 @@ pub(super) fn render_string_newtype(
             }
         },
         quote! {
+            #expect_deprecated
             impl From<#ident> for #inner_ty {
                 fn from(value: #ident) -> Self {
                     value.0
@@ -300,11 +332,12 @@ pub(super) fn render_list_newtype(
         ctx.config,
     );
     let deprecated = deprecated_attr_tokens(ctx.def.deprecated.as_deref());
+    let expect_deprecated = expect_deprecated_attr(ctx.def.deprecated.as_deref());
     let err_doc = format!(" Validation error for [`{}`].", ctx.type_name);
     let display_fmt = format!("{} (len {{}}) violates {}", ctx.type_name, spec.summary);
     imports.insert(UsedImport::Fmt);
     imports.insert(UsedImport::StdError);
-    let derives = list_wrapper_derives(ctx, elem_caps, imports)?;
+    let derives = list_wrapper_derives(spec, elem_caps, imports)?;
     let serde_attr = serde_try_from_attr(spec.inner_str);
     let vis = ctx.vis;
     let inner_ty = spec.inner_ty;
@@ -339,6 +372,7 @@ pub(super) fn render_list_newtype(
             }
         },
         quote! {
+            #expect_deprecated
             impl #ident {
                 /// Returns the validated slice.
                 #[must_use]
@@ -355,6 +389,7 @@ pub(super) fn render_list_newtype(
             }
         },
         quote! {
+            #expect_deprecated
             impl TryFrom<#inner_ty> for #ident {
                 type Error = #err_ident;
 
@@ -368,6 +403,7 @@ pub(super) fn render_list_newtype(
             }
         },
         quote! {
+            #expect_deprecated
             impl From<#ident> for #inner_ty {
                 fn from(value: #ident) -> Self {
                     value.0
@@ -403,10 +439,10 @@ fn emit_constrained_json_schema(
     match spec.schema_constraints {
         SchemaConstraints::IntRange { min, max } => {
             if let Some(val) = min.and_then(json_int_token) {
-                inserts.push(quote! { obj.insert(String::from("minimum"), #val.into()); });
+                inserts.push(quote! { obj.insert(String::from("minimum"), (#val).into()); });
             }
             if let Some(val) = max.and_then(json_int_token) {
-                inserts.push(quote! { obj.insert(String::from("maximum"), #val.into()); });
+                inserts.push(quote! { obj.insert(String::from("maximum"), (#val).into()); });
             }
         }
         SchemaConstraints::FloatRange { min, max } => {
@@ -416,7 +452,7 @@ fn emit_constrained_json_schema(
                     BoundEdge::Exclusive => "exclusiveMinimum",
                 };
                 let lit = ProcLiteral::f64_suffixed(*val);
-                inserts.push(quote! { obj.insert(String::from(#key), #lit.into()); });
+                inserts.push(quote! { obj.insert(String::from(#key), (#lit).into()); });
             }
             if let Some((val, edge)) = max {
                 let key = match edge {
@@ -424,7 +460,7 @@ fn emit_constrained_json_schema(
                     BoundEdge::Exclusive => "exclusiveMaximum",
                 };
                 let lit = ProcLiteral::f64_suffixed(*val);
-                inserts.push(quote! { obj.insert(String::from(#key), #lit.into()); });
+                inserts.push(quote! { obj.insert(String::from(#key), (#lit).into()); });
             }
         }
         SchemaConstraints::StringLen {
@@ -480,10 +516,16 @@ fn emit_constrained_json_schema(
         }
     };
 
+    let expect_deprecated = expect_deprecated_attr(spec.ctx.def.deprecated.as_deref());
     quote! {
+        #expect_deprecated
         impl schemars::JsonSchema for #ident {
             fn schema_name() -> borrow::Cow<'static, str> {
                 borrow::Cow::Borrowed(#type_name)
+            }
+
+            fn schema_id() -> borrow::Cow<'static, str> {
+                borrow::Cow::Owned(format!("{}::{}", module_path!(), #type_name))
             }
 
             fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
@@ -516,7 +558,7 @@ fn serde_try_from_attr(inner_str: &str) -> TokenStream {
 }
 
 fn wrapper_derives(
-    ctx: &NewtypeEmitContext<'_>,
+    spec: &NewtypeRenderSpec<'_>,
     ord: ScalarOrd,
     copy: NewtypeCopy,
     imports: &mut BTreeSet<UsedImport>,
@@ -540,19 +582,12 @@ fn wrapper_derives(
         imports.insert(UsedImport::Serde);
         derives.extend([quote! { Serialize }, quote! { Deserialize }]);
     }
-    let default_attr = RustAttr::default();
-    append_extra_derives(
-        ctx.def,
-        ctx.def_attr.unwrap_or(&default_attr),
-        ctx.pkg_attr,
-        ctx.config,
-        &mut derives,
-    )?;
+    append_checked_extra_derives(spec, &mut derives)?;
     Ok(quote! { #[derive(#(#derives),*)] })
 }
 
 fn list_wrapper_derives(
-    ctx: &NewtypeEmitContext<'_>,
+    spec: &NewtypeRenderSpec<'_>,
     elem_caps: TraitCaps,
     imports: &mut BTreeSet<UsedImport>,
 ) -> Result<TokenStream, EmitError> {
@@ -567,13 +602,60 @@ fn list_wrapper_derives(
         imports.insert(UsedImport::Serde);
         derives.extend([quote! { Serialize }, quote! { Deserialize }]);
     }
-    let default_attr = RustAttr::default();
-    append_extra_derives(
-        ctx.def,
-        ctx.def_attr.unwrap_or(&default_attr),
-        ctx.pkg_attr,
-        ctx.config,
-        &mut derives,
-    )?;
+    append_checked_extra_derives(spec, &mut derives)?;
     Ok(quote! { #[derive(#(#derives),*)] })
+}
+
+fn append_checked_extra_derives(
+    spec: &NewtypeRenderSpec<'_>,
+    derives: &mut Vec<TokenStream>,
+) -> Result<(), EmitError> {
+    let ctx = spec.ctx;
+    let default_attr = RustAttr::default();
+    let def_attr = ctx.def_attr.unwrap_or(&default_attr);
+    let allows_default = spec.schema_constraints.allows_default();
+    if !allows_default {
+        for raw in &def_attr.derives {
+            let parsed = parse_derive_path(raw, &ctx.def.cue_path, ctx.def.span.as_ref())?;
+            if is_default_derive(&parsed) {
+                return Err(EmitError::InvalidOverride {
+                    path: ctx.def.cue_path.clone(),
+                    detail: format!(
+                        "`@rust(derive(Default))` on validated newtype `{}` would construct an invalid default violating `{}`",
+                        ctx.type_name, spec.summary
+                    ),
+                    span: ctx.def.span.clone(),
+                });
+            }
+        }
+    }
+    append_extra_derives(ctx.def, def_attr, ctx.pkg_attr, ctx.config, derives)?;
+    if !allows_default {
+        derives.retain(|derive| !is_default_derive(derive));
+    }
+    if is_schemars(ctx.config) {
+        derives.retain(|derive| !is_schemars_derive(derive));
+    }
+    Ok(())
+}
+
+fn is_default_derive(tokens: &TokenStream) -> bool {
+    matches!(
+        tokens.to_string().as_str(),
+        "Default" | "std :: default :: Default" | "core :: default :: Default"
+    )
+}
+
+fn is_schemars_derive(tokens: &TokenStream) -> bool {
+    matches!(
+        tokens.to_string().as_str(),
+        "JsonSchema" | "schemars :: JsonSchema"
+    )
+}
+
+fn expect_deprecated_attr(deprecated: Option<&str>) -> TokenStream {
+    deprecated.map_or_else(
+        || quote! {},
+        |_| quote! { #[expect(deprecated, reason = "generated impl for deprecated type")] },
+    )
 }

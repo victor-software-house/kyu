@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 use serde::Serialize;
 
 use crate::{
@@ -33,7 +33,10 @@ pub(crate) fn run_init(args: &InitArgs, base_dir: &Path) -> Result<InitReport, C
         .map_or_else(|| base_dir.to_path_buf(), |rel| base_dir.join(rel));
 
     let mut planned: Vec<(PathBuf, String)> = vec![
-        (PathBuf::from("codegen/Cargo.toml"), render_codegen_cargo()),
+        (
+            PathBuf::from("codegen/Cargo.toml"),
+            render_codegen_cargo(args.preset, args.validation),
+        ),
         (
             PathBuf::from("codegen/src/main.rs"),
             render_codegen_main(args.preset, args.validation),
@@ -82,10 +85,27 @@ pub(crate) fn run_init(args: &InitArgs, base_dir: &Path) -> Result<InitReport, C
     })
 }
 
-fn render_codegen_cargo() -> String {
-    String::from(indoc! {r#"
+fn render_codegen_cargo(preset: CliPreset, validation: CliValidation) -> String {
+    let mut features = Vec::new();
+    if matches!(preset, CliPreset::Bok) {
+        features.push("bok");
+    }
+    match validation {
+        CliValidation::None => {}
+        CliValidation::Garde => features.push("garde"),
+        CliValidation::Newtype => features.push("newtype-validation"),
+    }
+    let add_cmd = if features.is_empty() {
+        String::from("cargo add --manifest-path codegen/Cargo.toml kyu")
+    } else {
+        format!(
+            "cargo add --manifest-path codegen/Cargo.toml kyu --features {}",
+            features.join(",")
+        )
+    };
+    formatdoc! {r#"
         # Add `kyu` to this excluded crate with:
-        #   cargo add --manifest-path codegen/Cargo.toml kyu --features bok,newtype-validation
+        #   {add_cmd}
         # Add `exclude = ["codegen"]` to the root workspace `Cargo.toml`.
 
         [package]
@@ -95,7 +115,7 @@ fn render_codegen_cargo() -> String {
         publish = false
 
         [workspace]
-    "#})
+    "#}
 }
 
 fn render_codegen_main(preset: CliPreset, validation: CliValidation) -> String {

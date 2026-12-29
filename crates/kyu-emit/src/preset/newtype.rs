@@ -2,14 +2,14 @@
 
 mod analyze;
 mod render;
+mod unmapped;
 
 use std::collections::BTreeSet;
 
 pub(crate) use analyze::analyze_schema_newtypes;
 use kyu_config::{Config, ListRepr, RustAttr, StringRepr};
 use kyu_ir::{
-    BoundEdge, ConstraintRule, Definition, IntBound, ListRules, Literal, NumericBounds, Scalar,
-    Shape, StringRules,
+    BoundEdge, Definition, IntBound, ListRules, Literal, NumericBounds, Scalar, Shape, StringRules,
 };
 use proc_macro2::{Literal as ProcLiteral, TokenStream};
 use quote::quote;
@@ -18,6 +18,7 @@ use render::{
     NewtypeRenderSpec, ScalarOrd, SchemaConstraints, render_copy_scalar_newtype,
     render_list_newtype, render_string_newtype,
 };
+pub(crate) use unmapped::{collect_inline_unmapped_rules, collect_unmapped_rules};
 
 use crate::{
     EmitError,
@@ -143,56 +144,6 @@ impl NewtypeInvariant {
             ))
         }
     }
-}
-
-/// Collects `CUE` rules on `shape` that zero-dep newtype validation cannot
-/// enforce at runtime (regex patterns and `list.UniqueItems()` on non-`Eq`
-/// elements).
-#[must_use]
-pub(crate) fn collect_unmapped_rules(shape: &Shape, elem_caps: TraitCaps) -> Vec<ConstraintRule> {
-    let mut unmapped = Vec::new();
-    match shape {
-        Shape::Primitive {
-            scalar: _,
-            numeric_bounds: _,
-            string_rules: Some(rules),
-        } => {
-            for pat in &rules.patterns {
-                unmapped.push(ConstraintRule::RawExpr {
-                    expr: format!(r#"=~"{pat}" (regex requires validation = "garde")"#),
-                });
-            }
-            for neg in &rules.negated_patterns {
-                unmapped.push(ConstraintRule::RawExpr {
-                    expr: format!(r#"!~"{neg}" (regex requires validation = "garde")"#),
-                });
-            }
-        }
-        Shape::List(list) if list.rules.unique && !elem_caps.eq => {
-            unmapped.push(ConstraintRule::RawExpr {
-                expr: String::from("list.UniqueItems()"),
-            });
-        }
-        Shape::Primitive {
-            scalar: _,
-            numeric_bounds: _,
-            string_rules: None,
-        }
-        | Shape::List(_)
-        | Shape::Literal { literal: _ }
-        | Shape::Struct(_)
-        | Shape::Tuple(_)
-        | Shape::Map(_)
-        | Shape::Disjunction(_)
-        | Shape::Alias {
-            target: _,
-            newtype: _,
-        }
-        | Shape::Ref { target: _ }
-        | Shape::Any
-        | Shape::Constrained { inner: _, rules: _ } => {}
-    }
-    unmapped
 }
 
 /// Emits a checked newtype when `shape` adds real runtime bounds.
@@ -596,7 +547,7 @@ fn int_literal_tokens(value: i128) -> Result<TokenStream, EmitError> {
     }
 }
 
-fn check_float_bounds(
+pub(super) fn check_float_bounds(
     value: f64,
     min: Option<(f64, BoundEdge)>,
     max: Option<(f64, BoundEdge)>,

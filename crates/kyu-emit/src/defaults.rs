@@ -136,10 +136,9 @@ fn emit_value_default(
                 |(mut constness, mut expr)| {
                     if is_newtype && !matches!(literal, Literal::Null) {
                         let base_ty = target.field_ctx.base_ty;
-                        let direct_newtype = is_validated
-                            || target
-                                .resolved_def
-                                .is_some_and(|def| def.id == target.field_ctx.field.schema_id);
+                        let direct_newtype = target
+                            .resolved_def
+                            .is_none_or(|def| def.id == target.field_ctx.field.schema_id);
                         expr = if matches!(
                             target.cross_module_validated_newtype,
                             CrossModuleDefault::SuperDefaultCtor

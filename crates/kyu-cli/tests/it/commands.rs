@@ -211,6 +211,276 @@ fn init_codegen_scaffolds_workspace_files_and_guards_overwrites() {
 }
 
 #[rstest]
+#[case::bok_newtype(
+    "bok",
+    "newtype",
+    "#   cargo add --manifest-path codegen/Cargo.toml kyu --features bok,newtype-validation"
+)]
+#[case::bok_garde(
+    "bok",
+    "garde",
+    "#   cargo add --manifest-path codegen/Cargo.toml kyu --features bok,garde"
+)]
+#[case::serde_garde(
+    "serde",
+    "garde",
+    "#   cargo add --manifest-path codegen/Cargo.toml kyu --features garde"
+)]
+#[case::serde_none(
+    "serde",
+    "none",
+    "#   cargo add --manifest-path codegen/Cargo.toml kyu"
+)]
+fn init_codegen_renders_dynamic_feature_instructions(
+    #[case] preset: &str,
+    #[case] validation: &str,
+    #[case] expected_line: &str,
+) {
+    let suite = suite!();
+    let root = suite.scenario(&format!("cli_init_{preset}_{validation}"));
+    let cli = Cli::try_parse_from([
+        "kyu",
+        "init",
+        "--codegen",
+        "--preset",
+        preset,
+        "--validation",
+        validation,
+    ])
+    .expect("init args should parse");
+    let _ = execute_in(cli, root.path()).expect("init should succeed");
+    let cargo_toml =
+        fs::read_to_string(root.path().join("codegen/Cargo.toml")).expect("codegen Cargo.toml");
+    let cmd_line = cargo_toml
+        .lines()
+        .nth(1)
+        .expect("codegen Cargo.toml has cargo add hint on line 2");
+    assert_eq!(cmd_line, expected_line);
+}
+
+#[rstest]
+fn pr9_cli_review_regressions() {
+    // Check `--package` on configured targets.
+    let targets_tree = fixtures!("targets");
+    let suite = suite!();
+    let pkg_root = suite.scenario("cli_pkg_override").seed(&targets_tree);
+    let pkg_cli = Cli::try_parse_from(["kyu", "generate", "--package", "other"])
+        .expect("package override should parse");
+    let pkg_err = execute_in(pkg_cli, pkg_root.path())
+        .expect_err("--package override under pure backend must fail");
+    assert_snapshot!(
+        pkg_err.to_string(),
+        @"target `package` filter `other` for `service.cue` requires `--backend go` on a directory schema"
+    );
+
+    // Keep `--out path.rs` as one file even under `module-per-def`.
+    let basic_tree = fixtures!("basic");
+    let single_root = suite.scenario("cli_single_rs_override").seed(&basic_tree);
+    let single_cli = Cli::try_parse_from([
+        "kyu",
+        "generate",
+        "--schema",
+        "split.cue",
+        "--out",
+        "single.rs",
+        "--layout",
+        "module-per-def",
+    ])
+    .expect("single-file override args should parse");
+    let _ = execute_in(single_cli, single_root.path())
+        .expect("explicit .rs output must stay single-file");
+    assert!(single_root.path().join("single.rs").is_file());
+
+    // Keep emitter warnings on single-file output.
+    #[cfg(feature = "newtype-validation")]
+    {
+        let warn_cli = Cli::try_parse_from([
+            "kyu",
+            "generate",
+            "--schema",
+            "regex_rule.cue",
+            "--out",
+            "regex_rule.rs",
+            "--validation",
+            "newtype",
+            "--unsupported-rule",
+            "warn",
+        ])
+        .expect("single-file warn args should parse");
+        let Report::Summary(summary) = execute_in(warn_cli, single_root.path())
+            .expect("single-file warn generate should succeed")
+        else {
+            panic!("expected summary report");
+        };
+        assert_eq!(summary.diagnostics.len(), 1);
+        assert_eq!(summary.diagnostics[0].code, "kyu.emit.unsupported_rule");
+    }
+
+    // Fail on duplicate outputs before writing earlier targets.
+    let err_tree = fixtures!("target_errors");
+    let atomic_root = suite.scenario("cli_dup_atomic").seed(&err_tree);
+    let dup_cli = Cli::try_parse_from(["kyu", "--config", "dup_atomic.toml", "generate"])
+        .expect("dup_atomic args should parse");
+    let dup_err = execute_in(dup_cli, atomic_root.path()).expect_err("duplicate outputs must fail");
+    root_mask_settings(atomic_root.path()).bind(|| {
+        assert_snapshot!(
+            dup_err.to_string(),
+            @"duplicate target output path `<ROOT>/dup_out/service.rs`"
+        );
+    });
+    assert!(
+        !atomic_root.path().join("first_out").exists(),
+        "earlier non-colliding target must not be written before collision detection"
+    );
+
+    // Flag stale files on `check` and prune them on `generate`.
+    let stale_tree = fixtures!("targets_stale");
+    let stale_root = suite.scenario("cli_stale_reconcile").seed(&stale_tree);
+    let check_cli = Cli::try_parse_from(["kyu", "check"]).expect("check args");
+    let check_err =
+        execute_in(check_cli, stale_root.path()).expect_err("stale file must fail check");
+    root_mask_settings(stale_root.path()).bind(|| {
+        assert_snapshot!(
+            check_err.to_string(),
+            @"generated module(s) out of date: `<ROOT>/generated/service.rs`, `<ROOT>/generated/stale.rs` (stale); run `kyu generate`"
+        );
+    });
+
+    let gen_cli = Cli::try_parse_from(["kyu", "generate"]).expect("generate args");
+    let _ = execute_in(gen_cli, stale_root.path()).expect("generate should prune stale file");
+    assert!(!stale_root.path().join("generated/stale.rs").exists());
+    assert!(
+        stale_root
+            .path()
+            .join("generated/hand_written.rs")
+            .is_file()
+    );
+    assert!(stale_root.path().join("generated/service.rs").is_file());
+
+    let clean_check = Cli::try_parse_from(["kyu", "check"]).expect("clean check args");
+    let _ = execute_in(clean_check, stale_root.path()).expect("check after prune should pass");
+
+    // Propagate schema eval errors from `kyu vet` as extract errors.
+    #[cfg(feature = "vet")]
+    {
+        let vet_tree = fixtures!("vet");
+        let vet_root = suite.scenario("cli_vet_schema_err").seed(&vet_tree);
+        let broken_cli =
+            Cli::try_parse_from(["kyu", "vet", "--schema", "broken.cue", "valid.json"])
+                .expect("broken vet args should parse");
+        let err = execute_in(broken_cli, vet_root.path())
+            .expect_err("broken schema in vet must fail with eval error");
+        #[cfg(feature = "diagnostics")]
+        {
+            let diag_err = err
+                .downcast_ref::<DiagnosticError>()
+                .expect("diagnostics wraps error");
+            assert_ne!(diag_err.code(), "kyu.vet.failed");
+        }
+    }
+}
+
+#[rstest]
+fn cli_enums_convert_to_config_options() {
+    use kyu_cli::cli::{
+        CliBackend, CliBoolMode, CliLayout, CliPreset, CliUnsupportedRule, CliValidation,
+    };
+    use kyu_config::{Backend, BoolMode, Layout, Preset, UnsupportedRule, ValidationMode};
+
+    assert_eq!(Backend::from(CliBackend::Pure), Backend::Pure);
+    assert_eq!(Backend::from(CliBackend::Go), Backend::Go);
+    assert_eq!(Preset::from(CliPreset::Serde), Preset::Serde);
+    assert_eq!(Preset::from(CliPreset::Bok), Preset::Bok);
+    assert_eq!(Layout::from(CliLayout::SingleFile), Layout::SingleFile);
+    assert_eq!(Layout::from(CliLayout::ModulePerPkg), Layout::ModulePerPkg);
+    assert_eq!(Layout::from(CliLayout::ModulePerDef), Layout::ModulePerDef);
+    assert_eq!(
+        ValidationMode::from(CliValidation::None),
+        ValidationMode::None
+    );
+    assert_eq!(
+        ValidationMode::from(CliValidation::Garde),
+        ValidationMode::Garde
+    );
+    assert_eq!(
+        ValidationMode::from(CliValidation::Newtype),
+        ValidationMode::Newtype
+    );
+    assert_eq!(BoolMode::from(CliBoolMode::Flag), BoolMode::Flag);
+    assert_eq!(BoolMode::from(CliBoolMode::Param), BoolMode::Param);
+    assert_eq!(
+        UnsupportedRule::from(CliUnsupportedRule::Warn),
+        UnsupportedRule::Warn
+    );
+    assert_eq!(
+        UnsupportedRule::from(CliUnsupportedRule::Error),
+        UnsupportedRule::Error
+    );
+    assert_eq!(
+        UnsupportedRule::from(CliUnsupportedRule::Comment),
+        UnsupportedRule::Comment
+    );
+}
+
+#[rstest]
+#[case::schema_stdout(&["kyu", "schema", "export", "--format", "markdown"])]
+#[case::schema_file(&["kyu", "schema", "export", "--kind", "ir", "--out", "ir.schema.json", "--format", "markdown"])]
+#[case::init_codegen(&["kyu", "init", "--codegen", "--format", "markdown"])]
+fn markdown_reports_render_cleanly(#[case] args: &[&str]) {
+    let suite = suite!();
+    let root = suite.scenario("cli_md_reports");
+    let base = root.path().to_path_buf();
+    let code = app().run_from(args.iter().copied(), |cli| execute_in(cli, &base));
+    assert_eq!(code, ExitCode::SUCCESS);
+}
+
+#[rstest]
+fn markdown_multi_file_and_vet_reports_render_cleanly() {
+    let suite = suite!();
+    let basic_tree = fixtures!("basic");
+    let multi_root = suite.scenario("cli_md_multi").seed(&basic_tree);
+    let multi_base = multi_root.path().to_path_buf();
+    let multi_code = app().run_from(
+        [
+            "kyu",
+            "generate",
+            "--schema",
+            "split.cue",
+            "--out",
+            "gen_md",
+            "--layout",
+            "module-per-def",
+            "--format",
+            "markdown",
+        ],
+        |cli| execute_in(cli, &multi_base),
+    );
+    assert_eq!(multi_code, ExitCode::SUCCESS);
+
+    #[cfg(feature = "vet")]
+    {
+        let vet_tree = fixtures!("vet");
+        let vet_root = suite.scenario("cli_md_vet").seed(&vet_tree);
+        let vet_base = vet_root.path().to_path_buf();
+        let vet_code = app().run_from(
+            [
+                "kyu",
+                "vet",
+                "--schema",
+                "service.cue",
+                "--def",
+                "#Config",
+                "valid.json",
+                "--format",
+                "markdown",
+            ],
+            |cli| execute_in(cli, &vet_base),
+        );
+        assert_eq!(vet_code, ExitCode::SUCCESS);
+    }
+}
+
+#[rstest]
 fn declared_yaml_input_document_drives_generate_command() {
     let tree = fixtures!("basic");
     let suite = suite!();

@@ -1,0 +1,11 @@
+[[targets]]
+schema = "other.cue"
+out_dir = "first_out"
+
+[[targets]]
+schema = "a/service.cue"
+out_dir = "dup_out"
+
+[[targets]]
+schema = "b/service.cue"
+out_dir = "dup_out"

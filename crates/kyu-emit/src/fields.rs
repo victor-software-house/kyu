@@ -324,7 +324,15 @@ impl ModuleEmitter<'_> {
         } else {
             let base_ty =
                 self.resolve_type_expr(&parent.id, &field.schema_id, hint, inline_notes)?;
-            let meta = self.validated_newtypes.get(&field.schema_id).cloned();
+            let meta = self
+                .validated_newtypes
+                .get(&field.schema_id)
+                .or_else(|| {
+                    resolve_default_target(self.schema, &field.schema_id)
+                        .0
+                        .and_then(|def| self.validated_newtypes.get(&def.id))
+                })
+                .cloned();
             Ok(InlineNewtypeResolution { base_ty, meta })
         }
     }
@@ -341,11 +349,14 @@ impl ModuleEmitter<'_> {
             return Ok(None);
         };
         let elem_caps = self.list_element_caps(&target_def.shape);
-        let unmapped = newtype::collect_unmapped_rules(&target_def.shape, elem_caps);
+        let unmapped =
+            newtype::collect_unmapped_rules(self.schema, self.config, &target_def.shape, elem_caps);
         let unmapped_notes = self.handle_unmapped_rules(parent, &unmapped)?;
 
         let mut newtype_docs = field.docs.clone();
+        let rules_start = self.diagnostics.len();
         newtype_docs.extend(self.handle_unmapped_rules(target_def, &target_def.rules)?);
+        let rules_end = self.diagnostics.len();
         newtype_docs.extend(unmapped_notes.iter().cloned());
 
         let unique = allocate_unique_name(hint, &mut self.used_type_names);
@@ -361,6 +372,7 @@ impl ModuleEmitter<'_> {
             elem_caps,
         )?;
         let Some(validated) = emitted else {
+            self.diagnostics.drain(rules_start..rules_end);
             self.used_type_names.remove(&unique);
             self.used_type_names.remove(&err_name);
             inline_notes.extend(unmapped_notes);
@@ -424,6 +436,17 @@ impl ModuleEmitter<'_> {
             inline_notes.extend(self.handle_unmapped_rules(parent, &unmapped)?);
             attr
         } else {
+            if is_newtype_validation(self.config)
+                && let Some(entry_id) = entry_schema_id
+            {
+                let unmapped = newtype::collect_inline_unmapped_rules(
+                    self.schema,
+                    self.config,
+                    entry_id,
+                    "map value",
+                );
+                inline_notes.extend(self.handle_unmapped_rules(parent, &unmapped)?);
+            }
             quote! {}
         };
         let bok_plan = (matches!(position, FieldPosition::Struct) && is_bok(self.config))
@@ -467,10 +490,13 @@ impl ModuleEmitter<'_> {
         } else {
             let (resolved_def, newtype_inner_shape) =
                 resolve_default_target(self.schema, &ctx.field.schema_id);
+            let validated_owner_id = resolved_def
+                .filter(|def| self.validated_newtypes.contains_key(&def.id))
+                .map_or(&ctx.field.schema_id, |def| &def.id);
             let cross_module_validated_newtype = if validated_newtype.is_some()
                 && self
                     .root_owners
-                    .get(&ctx.field.schema_id)
+                    .get(validated_owner_id)
                     .is_some_and(|owner| owner != &self.current_module_stem)
             {
                 CrossModuleDefault::SuperDefaultCtor

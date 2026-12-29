@@ -121,7 +121,14 @@ fn expand_spec(spec: &IncludeSpec, base_dir: &Path) -> syn::Result<TokenStream2>
         .map_err(|err| SynError::new(span, format!("failed to read `{raw_rel}`: {err}")))?;
     let schema = PureExtractor::new()
         .extract_source(&raw_rel, &source)
-        .map_err(|err| SynError::new(span, err.to_string()))?;
+        .map_err(|err| {
+            let guidance = if err.code() == "kyu.pure.unsupported_dynamic" {
+                r#"; use `kyu::codegen` or the `kyu` CLI with `backend = "go"` for dynamic CUE"#
+            } else {
+                ""
+            };
+            SynError::new(span, format!("[{}] {err}{guidance}", err.code()))
+        })?;
 
     if let Some(diag) = schema.diagnostics.iter().find(|diag| {
         matches!(diag.severity, DiagnosticSeverity::Error) || diag.code == "kyu.pure.empty_source"

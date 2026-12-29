@@ -28,7 +28,7 @@ use kyu_ir::Literal;
     feature = "newtype-validation",
     feature = "schemars"
 ))]
-use kyu_ir::{SchemaId, Shape};
+use kyu_ir::{ConstraintRule, SchemaId, Shape};
 #[cfg(any(
     feature = "bok",
     feature = "garde",
@@ -372,8 +372,11 @@ fn review_regressions_cover_newtypes_cycles_garde_inner_and_number_bounds() {
     // Named newtypes keep docs, derives, number bounds, and fresh error names.
     let named_nt = extract_pure(indoc! {r#"
         package reg
-        #Port: int & >=1 & <=65535 @deprecated("use #PortV2") @rust(derive(Default))
+        #Port: int & >=1 & <=65535 @deprecated("use #PortV2")
         #PortError: { msg: string }
+        #ZeroPort: int & >=0 & <=1000 @rust(derive(Default))
+        #MinInt: int & >=-5 & <=5
+        #MinFloat: float & >=-1.5 & <2.5
         #Slug: string & !="" & =~"^[a-z]+$"
         #NumBound: number & >=0 & <=100
         #Nested: {
@@ -388,7 +391,11 @@ fn review_regressions_cover_newtypes_cycles_garde_inner_and_number_bounds() {
             .with_validation(ValidationMode::Newtype)
             .with_schemars()
             .with_layout(Layout::ModulePerDef)
-            .with_unsupported_rule(UnsupportedRule::Comment),
+            .with_unsupported_rule(UnsupportedRule::Comment)
+            .with_extra_derives(vec![
+                String::from("Default"),
+                String::from("schemars::JsonSchema"),
+            ]),
     )
     .expect("named validated newtypes and cross-module nested defaults should emit");
     assert_snapshot!("reg_named_port_rs", split.get("port.rs").expect("port.rs"));
@@ -396,6 +403,18 @@ fn review_regressions_cover_newtypes_cycles_garde_inner_and_number_bounds() {
     assert_snapshot!(
         "reg_named_num_bound_rs",
         split.get("num_bound.rs").expect("num_bound.rs")
+    );
+    assert_snapshot!(
+        "reg_named_min_int_rs",
+        split.get("min_int.rs").expect("min_int.rs")
+    );
+    assert_snapshot!(
+        "reg_named_min_float_rs",
+        split.get("min_float.rs").expect("min_float.rs")
+    );
+    assert_snapshot!(
+        "reg_named_zero_port_rs",
+        split.get("zero_port.rs").expect("zero_port.rs")
     );
 
     // Test bok with an explicit newtype default and a cycle.
@@ -440,4 +459,183 @@ fn review_regressions_cover_newtypes_cycles_garde_inner_and_number_bounds() {
     )
     .expect_err("primitive map value rule must fail under unsupported_rule = error");
     assert_eq!(garde_map_err.code(), "kyu.emit.unsupported_rule");
+}
+
+#[rstest]
+#[cfg(all(
+    feature = "bok",
+    feature = "garde",
+    feature = "newtype-validation",
+    feature = "schemars"
+))]
+fn pr7_delta_review_regressions() {
+    use kyu_config::{Layout, Preset};
+
+    // Referencing `@rust(skip)` fails unless the field sets `@rust(type =
+    // ...)`.
+    let skip_ref = extract_pure(indoc! {"
+        #Hidden: { x: int } @rust(skip)
+        #Visible: { hidden: #Hidden }
+    "});
+    let skip_err = emit(&skip_ref, &Config::default())
+        .expect_err("reference to @rust(skip) definition must fail");
+    assert_eq!(skip_err.code(), "kyu.emit.invalid_override");
+
+    let skip_override = extract_pure(indoc! {r#"
+        #Hidden: { x: int } @rust(skip)
+        #Visible: { hidden: #Hidden @rust(type="String") }
+    "#});
+    let _ = emit(&skip_override, &Config::default())
+        .expect("field @rust(type) override bypasses skipped target");
+
+    // Alias defaults use struct syntax in single-file mode and super ctors
+    // across modules.
+    let alias_nt = extract_pure(indoc! {r#"
+        package aliasnt
+        #Port: int & >=1 & <=65535
+        #AliasPort: #Port
+        #OverriddenPort: int & >=1 & <=65535
+        #Cfg: {
+            port: *8080 | #AliasPort
+            custom: *8080 | #OverriddenPort @rust(default="custom_port")
+        }
+    "#});
+    let single_alias = emit_schema(
+        &alias_nt,
+        &Config::default().with_validation(ValidationMode::Newtype),
+    )
+    .expect("single-file alias to validated newtype should emit");
+    assert_snapshot!("reg_alias_newtype_single", single_alias.source);
+
+    let split_alias = crate::emit_files(
+        &alias_nt,
+        &Config::default()
+            .with_validation(ValidationMode::Newtype)
+            .with_layout(Layout::ModulePerDef),
+    )
+    .expect("multi-file alias to validated newtype should emit");
+    assert_snapshot!(
+        "reg_alias_newtype_cfg_rs",
+        split_alias.get("cfg.rs").expect("cfg.rs")
+    );
+    assert_snapshot!(
+        "reg_alias_newtype_port_rs",
+        split_alias.get("port.rs").expect("port.rs")
+    );
+    assert_snapshot!(
+        "reg_alias_newtype_overridden_port_rs",
+        split_alias
+            .get("overridden_port.rs")
+            .expect("overridden_port.rs")
+    );
+
+    // Inline struct with `struct.MinFields` emits one warning in newtype mode.
+    let mut inline_struct_rules = extract_pure(indoc! {"
+        #Cfg: {
+            inner: {
+                a: string
+            }
+        }
+    "});
+    if let Some(def) = inline_struct_rules
+        .definitions
+        .get_mut(&SchemaId::new("#Cfg.inner"))
+    {
+        def.rules.push(ConstraintRule::MinFields { count: 1 });
+    }
+    let warn_out = emit(
+        &inline_struct_rules,
+        &Config::default()
+            .with_validation(ValidationMode::Newtype)
+            .with_unsupported_rule(UnsupportedRule::Warn),
+    )
+    .expect("warn mode should succeed");
+    assert_eq!(warn_out.diagnostics.len(), 1);
+
+    // Do not hoist `#[bok(default)]` onto a struct that wraps a newtype struct.
+    let bok_nt = extract_pure(indoc! {"
+        #Inner: { x: *1 | int } @rust(newtype)
+        #Outer: { inner: #Inner }
+    "});
+    let bok_nt_out = emit_schema(&bok_nt, &Config::default().with_preset(Preset::Bok))
+        .expect("bok newtype struct should emit");
+    assert_snapshot!("reg_bok_newtype_no_hoist", bok_nt_out.source);
+
+    // Reject explicit `@rust(derive(Default))` when bounds exclude zero.
+    let bad_default_nt = extract_pure(indoc! {"
+        #Port: int & >=1 & <=65535 @rust(derive(Default))
+    "});
+    let bad_default_err = emit(
+        &bad_default_nt,
+        &Config::default().with_validation(ValidationMode::Newtype),
+    )
+    .expect_err("explicit @rust(derive(Default)) excluding zero must fail");
+    assert_eq!(bad_default_err.code(), "kyu.emit.invalid_override");
+
+    // Test garde on newtype map values, nested lists, and tuples.
+    let mut garde_nested = extract_pure(indoc! {r#"
+        package gnested
+        #Port: int & >=1 & <=65535 @rust(newtype)
+        #Leaf: { name: string & !="" }
+        #Cfg: {
+            ports: {[string]: #Port}
+            matrix: [...([...#Leaf])]
+            pair: [int & >=1, #Leaf]
+        }
+    "#});
+    let inner_matrix_id = match garde_nested
+        .definitions
+        .get(&SchemaId::new("gnested.#Cfg.matrix"))
+        .map(|def| &def.shape)
+    {
+        Some(Shape::List(list)) => list.element.clone(),
+        other => panic!("expected gnested.#Cfg.matrix to be Shape::List, got {other:?}"),
+    };
+    if let Some(def) = garde_nested.definitions.get_mut(&inner_matrix_id)
+        && let Shape::List(list) = &mut def.shape
+    {
+        list.rules.min_len = Some(1);
+    } else {
+        panic!(
+            "expected inner matrix definition `{}` to be Shape::List",
+            inner_matrix_id.as_str()
+        );
+    }
+    let garde_nested_out = emit_schema(
+        &garde_nested,
+        &Config::default()
+            .with_validation(ValidationMode::Garde)
+            .with_unsupported_rule(UnsupportedRule::Comment),
+    )
+    .expect("garde nested list, newtype map, and tuple should emit");
+    assert_snapshot!(
+        "reg_garde_nested_tuple_newtype_map",
+        garde_nested_out.source
+    );
+
+    // Report inline list, map, and tuple rules in newtype mode.
+    let nt_containers = extract_pure(indoc! {"
+        package ntcont
+        #Cfg: {
+            nums: [...(int & >=1)]
+            labels: {[string]: int & >=1}
+            pair: [int & >=1, string]
+        }
+    "});
+    let nt_err = emit(
+        &nt_containers,
+        &Config::default()
+            .with_validation(ValidationMode::Newtype)
+            .with_unsupported_rule(UnsupportedRule::Error),
+    )
+    .expect_err("inline constrained list/map/tuple elements must fail in error mode");
+    assert_eq!(nt_err.code(), "kyu.emit.unsupported_rule");
+    let nt_comment = emit_schema(
+        &nt_containers,
+        &Config::default()
+            .with_validation(ValidationMode::Newtype)
+            .with_unsupported_rule(UnsupportedRule::Comment),
+    )
+    .expect("inline constrained list/map/tuple elements should document unmapped rules");
+    assert_snapshot!("reg_newtype_inline_container_rules", nt_comment.source);
 }

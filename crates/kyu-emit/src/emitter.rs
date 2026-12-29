@@ -350,7 +350,8 @@ impl ModuleEmitter<'_> {
         rule_notes: &mut Vec<String>,
     ) -> Result<bool, EmitError> {
         let elem_caps = self.list_element_caps(&def.shape);
-        let unmapped = newtype::collect_unmapped_rules(&def.shape, elem_caps);
+        let unmapped =
+            newtype::collect_unmapped_rules(self.schema, self.config, &def.shape, elem_caps);
         rule_notes.extend(self.handle_unmapped_rules(def, &unmapped)?);
 
         let vis = self.item_vis_tokens(def_attr);

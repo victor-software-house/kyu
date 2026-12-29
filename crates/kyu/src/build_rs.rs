@@ -10,19 +10,28 @@ use std::{
 };
 
 use kyu_config::{
-    Backend, CallerScope, Config, EnvPolicy, Layout, Preset, ValidationMode, discover,
+    Backend, CallerScope, Config, CueConfigEvaluator, EnvPolicy, Layout, Preset, ValidationMode,
+    discover_with_cue,
 };
 use kyu_emit::emit;
-use kyu_extract::ExtractRequest;
 #[cfg(any(feature = "pure", feature = "go"))]
 use kyu_extract::Extractor as _;
 #[cfg(feature = "go")]
 use kyu_extract::GoExtractor;
 #[cfg(feature = "pure")]
 use kyu_extract::PureExtractor;
+use kyu_extract::{ExtractRequest, eval_cue_config};
 use kyu_ir::{DiagnosticEntry, Schema};
 
 use crate::Error;
+
+struct ExtractCueEvaluator;
+
+impl CueConfigEvaluator for ExtractCueEvaluator {
+    fn eval_cue_to_json(&self, path: &Path, raw: &str) -> Result<String, String> {
+        eval_cue_config(&path.display().to_string(), raw).map_err(|err| err.to_string())
+    }
+}
 
 /// Env vars tracked for `build.rs` rebuilds.
 const RERUN_ENV_VARS: &[&str] = &[
@@ -174,12 +183,16 @@ impl Generator {
         let (mut config, explicit_backend) = if let Some(cfg) = &self.overrides.base_config {
             (cfg.clone(), Some(cfg.backend))
         } else {
-            let discovered = discover(
+            let discovered = discover_with_cue(
                 CallerScope::InCode,
                 manifest_dir,
                 explicit_cfg.as_deref(),
                 EnvPolicy::Include,
+                Some(&ExtractCueEvaluator),
             )?;
+            if explicit_cfg.is_none() {
+                track_config_search_dirs(manifest_dir, &discovered.watched_paths, &mut rerun_set);
+            }
             rerun_set.extend(discovered.watched_paths);
             (discovered.config, discovered.explicit_backend)
         };
@@ -354,6 +367,31 @@ impl GeneratorBuilder<SetPath, BuildOutput> {
     /// Returns [`enum@Error`] when [`Generator::generate_in`] fails.
     pub fn generate_in(self, manifest_dir: &Path, out_dir: &Path) -> Result<BuildReport, Error> {
         self.build().generate_in(manifest_dir, out_dir)
+    }
+}
+
+fn track_config_search_dirs(
+    manifest_dir: &Path,
+    watched_paths: &[PathBuf],
+    rerun_set: &mut BTreeSet<PathBuf>,
+) {
+    let mut roots = BTreeSet::new();
+    roots.insert(manifest_dir.to_path_buf());
+    for watched in watched_paths {
+        if watched.file_name().is_some_and(|name| name == "Cargo.toml")
+            && let Some(parent) = watched.parent()
+        {
+            roots.insert(parent.to_path_buf());
+        }
+    }
+    for root in roots {
+        if root.is_dir() {
+            rerun_set.insert(root.clone());
+        }
+        let dot_config = root.join(".config");
+        if dot_config.is_dir() {
+            rerun_set.insert(dot_config);
+        }
     }
 }
 

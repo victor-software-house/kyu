@@ -614,12 +614,13 @@ fn struct_is_all_defaulted(
                 is_flag_bool
                     || (config.emit_defaults
                         && (field.default_literal.is_some()
-                            || target_supplies_default(
-                                resolved_def,
-                                &field_attr,
-                                indirection,
-                                all_defaulted,
-                            )))
+                            || (newtype_inner.is_none()
+                                && target_supplies_default(
+                                    resolved_def,
+                                    &field_attr,
+                                    indirection,
+                                    all_defaulted,
+                                ))))
             }
         }
     })
