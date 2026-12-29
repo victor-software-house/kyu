@@ -1,0 +1,808 @@
+package extract
+
+import (
+	"context"
+	"fmt"
+	"math/big"
+	"strconv"
+	"strings"
+
+	"cuelang.org/go/cue"
+
+	"github.com/victor-software-house/kyu/crates/kyu-go/extractor/internal/ir"
+)
+
+const maxLowerDepth = 128
+
+type collapseMode uint8
+
+const (
+	collapseStandalone collapseMode = iota
+	collapseStructField
+)
+
+var maxI128 = new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 127), big.NewInt(1))
+
+type loweredValue struct {
+	shape          ir.Shape
+	defaultLiteral ir.Literal
+	nullable       bool
+}
+
+type lowerer struct {
+	ctx       context.Context
+	pkgName   string
+	root      cue.Value
+	schema    ir.Schema
+	rootNames map[string]struct{}
+	depth     int
+}
+
+func newLowerer(ctx context.Context, pkgName, cueVersion string) *lowerer {
+	return &lowerer{
+		ctx:       ctx,
+		pkgName:   pkgName,
+		schema:    ir.NewEmptySchema(cueVersion),
+		rootNames: make(map[string]struct{}),
+	}
+}
+
+func (l *lowerer) qualifyID(name string) string {
+	if l.pkgName == "" {
+		return name
+	}
+	return l.pkgName + "." + name
+}
+
+func (l *lowerer) lowerRoot(root cue.Value) error {
+	if err := checkDeadline(l.ctx); err != nil {
+		return err
+	}
+	l.root = root
+	iter, err := root.Fields(cue.Definitions(true), cue.Optional(true))
+	if err != nil {
+		return cueErr("kyu.go.eval_error", err)
+	}
+
+	type topEntry struct {
+		name  string
+		isDef bool
+		val   cue.Value
+	}
+	var entries []topEntry
+	for iter.Next() {
+		sel := iter.Selector()
+		name, ok := selectorName(sel)
+		if !ok {
+			continue
+		}
+		l.rootNames[name] = struct{}{}
+		entries = append(entries, topEntry{
+			name:  name,
+			isDef: sel.IsDefinition(),
+			val:   iter.Value(),
+		})
+	}
+
+	var defRoots []string
+	var fieldRoots []string
+	for _, entry := range entries {
+		if err := checkDeadline(l.ctx); err != nil {
+			return err
+		}
+		id := l.qualifyID(entry.name)
+		attrs := extractAttrs(entry.val, cue.DeclAttr|cue.FieldAttr)
+		lowered, err := l.lowerValue(id, entry.val, collapseStandalone)
+		if err != nil {
+			return err
+		}
+		l.schema.Definitions[id] = ir.Definition{
+			ID:         id,
+			CuePath:    id,
+			RustStem:   toRustStem(entry.name),
+			Docs:       docsFromGroups(entry.val.Doc()),
+			Span:       spanFromPos(entry.val.Pos()),
+			Attributes: attrs,
+			Deprecated: extractDeprecated(attrs),
+			Shape:      lowered.shape,
+		}
+		if entry.isDef {
+			defRoots = append(defRoots, id)
+		} else {
+			fieldRoots = append(fieldRoots, id)
+		}
+	}
+
+	l.reclassifyDisjunctions()
+
+	if len(defRoots) > 0 {
+		l.schema.Roots = defRoots
+	} else if len(fieldRoots) > 0 {
+		l.schema.Roots = fieldRoots
+	}
+	return nil
+}
+
+func (l *lowerer) reclassifyDisjunctions() {
+	for id := range l.schema.Definitions {
+		def := l.schema.Definitions[id]
+		disj, ok := def.Shape.(ir.DisjunctionShape)
+		if !ok {
+			continue
+		}
+		form, tagField := classifyDisjunction(disj.Branches, l.schema.Definitions)
+		if disj.Form != form || disj.TagField != tagField {
+			disj.Form = form
+			disj.TagField = tagField
+			def.Shape = disj
+			l.schema.Definitions[id] = def
+		}
+	}
+}
+
+func (l *lowerer) refTarget(v cue.Value, pathID string) (string, bool) {
+	refRoot, refPath := v.ReferencePath()
+	if !refRoot.Exists() || len(refRoot.Path().Selectors()) != 0 {
+		return "", false
+	}
+	if !samePackageRoot(l.root, refRoot) {
+		return "", false
+	}
+	sels := refPath.Selectors()
+	if len(sels) != 1 {
+		return "", false
+	}
+	name, ok := selectorName(sels[0])
+	if !ok {
+		return "", false
+	}
+	if _, ok := l.rootNames[name]; !ok {
+		return "", false
+	}
+	target := l.qualifyID(name)
+	if target == pathID && l.depth == 1 {
+		return "", false
+	}
+	return target, true
+}
+
+func samePackageRoot(localRoot, refRoot cue.Value) bool {
+	localInst := localRoot.BuildInstance()
+	refInst := refRoot.BuildInstance()
+	if localInst != nil || refInst != nil {
+		return localInst == refInst
+	}
+	return localRoot.Source() == refRoot.Source()
+}
+
+func selectorName(sel cue.Selector) (string, bool) {
+	if sel.PkgPath() != "" {
+		return "", false
+	}
+	if sel.IsDefinition() {
+		return sel.String(), true
+	}
+	if sel.LabelType() == cue.StringLabel {
+		return sel.Unquoted(), true
+	}
+	return "", false
+}
+
+func (l *lowerer) lowerValue(pathID string, v cue.Value, mode collapseMode) (loweredValue, error) {
+	if err := checkDeadline(l.ctx); err != nil {
+		return loweredValue{}, err
+	}
+	if l.depth >= maxLowerDepth {
+		return loweredValue{}, &Error{
+			Code:    "kyu.go.max_depth",
+			Message: fmt.Sprintf("recursion depth exceeded at %q", pathID),
+			Span:    spanFromPos(v.Pos()),
+		}
+	}
+	l.depth++
+	defer func() { l.depth-- }()
+
+	op, args := v.Expr()
+	if op == cue.OrOp && len(args) > 1 {
+		return l.lowerDisjunction(pathID, v, args, mode)
+	}
+
+	if op != cue.AndOp {
+		if target, ok := l.refTarget(v, pathID); ok {
+			return loweredValue{
+				shape: ir.RefShape{Kind: "ref", Target: target},
+			}, nil
+		}
+	}
+
+	if err := v.Err(); err != nil {
+		return loweredValue{}, cueErr("kyu.go.eval_error", err)
+	}
+
+	// When `*8080 | (int & >=1 & <=65535)` has a subsumed default,
+	// `v.Expr()` keeps the bounds and `v.Default()` keeps the literal.
+	var attachedDefault ir.Literal
+	defVal, hasDefault := v.Default()
+	if hasDefault {
+		if lit, ok := extractConcreteLiteral(defVal); ok {
+			attachedDefault = lit
+		}
+	}
+
+	if op == cue.AndOp && len(args) > 1 {
+		if lowered, handled, err := l.tryLowerConjunction(pathID, v, args); handled || err != nil {
+			if err == nil && lowered.defaultLiteral == nil {
+				lowered.defaultLiteral = attachedDefault
+			}
+			return lowered, err
+		}
+	}
+
+	if shape, ok := tryLowerUnaryOp(op, args); ok {
+		return loweredValue{shape: shape, defaultLiteral: attachedDefault}, nil
+	}
+
+	if !hasDefault {
+		if lit, ok := extractConcreteLiteral(v); ok {
+			return loweredValue{shape: ir.LiteralShape{Kind: "literal", Literal: lit}}, nil
+		}
+	}
+
+	lowered, err := l.lowerByKind(pathID, v)
+	if err == nil && lowered.defaultLiteral == nil {
+		lowered.defaultLiteral = attachedDefault
+	}
+	return lowered, err
+}
+
+func (l *lowerer) lowerByKind(pathID string, v cue.Value) (loweredValue, error) {
+	//nolint:exhaustive // cue.Kind is an adt bitmask whose internal composite kinds are unexported.
+	switch v.IncompleteKind() {
+	case cue.BottomKind:
+		return loweredValue{}, cueErr("kyu.go.eval_error", v.Err())
+	case cue.TopKind:
+		return loweredValue{shape: ir.AnyShape{Kind: "any"}}, nil
+	case cue.NullKind:
+		return loweredValue{shape: ir.PrimitiveShape{Kind: "primitive", Scalar: ir.ScalarNull}}, nil
+	case cue.BoolKind:
+		return loweredValue{shape: ir.PrimitiveShape{Kind: "primitive", Scalar: ir.ScalarBool}}, nil
+	case cue.IntKind:
+		return loweredValue{shape: ir.PrimitiveShape{Kind: "primitive", Scalar: ir.ScalarInt}}, nil
+	case cue.FloatKind:
+		return loweredValue{shape: ir.PrimitiveShape{Kind: "primitive", Scalar: ir.ScalarFloat}}, nil
+	case cue.NumberKind:
+		return loweredValue{shape: ir.PrimitiveShape{Kind: "primitive", Scalar: ir.ScalarNumber}}, nil
+	case cue.StringKind:
+		return loweredValue{shape: ir.PrimitiveShape{Kind: "primitive", Scalar: ir.ScalarString}}, nil
+	case cue.BytesKind:
+		return loweredValue{shape: ir.PrimitiveShape{Kind: "primitive", Scalar: ir.ScalarBytes}}, nil
+	case cue.StructKind:
+		return l.lowerStruct(pathID, v)
+	case cue.ListKind:
+		return l.lowerList(pathID, v)
+	default:
+		return loweredValue{shape: ir.AnyShape{Kind: "any"}}, nil
+	}
+}
+
+func (l *lowerer) tryLowerConjunction(pathID string, whole cue.Value, args []cue.Value) (loweredValue, bool, error) {
+	if whole.IncompleteKind() == cue.StructKind {
+		lowered, err := l.lowerStruct(pathID, whole)
+		return lowered, true, err
+	}
+
+	var (
+		hasScalar bool
+		scalar    ir.Scalar
+		bounds    *ir.NumericBounds
+		strRules  *ir.StringRules
+	)
+	for _, term := range flattenOp(cue.AndOp, args) {
+		termOp, termArgs := term.Expr()
+		if shape, ok := tryLowerUnaryOp(termOp, termArgs); ok {
+			if prim, ok := shape.(ir.PrimitiveShape); ok {
+				scalar = mergeScalar(scalar, hasScalar, prim.Scalar)
+				hasScalar = true
+				bounds = mergeNumericBounds(bounds, prim.NumericBounds)
+				strRules = mergeStringRules(strRules, prim.StringRules)
+				continue
+			}
+		}
+		if termOp == cue.CallOp && len(termArgs) >= 2 {
+			if rule := tryLowerStdlibStringCall(termArgs); rule != nil {
+				scalar = mergeScalar(scalar, hasScalar, ir.ScalarString)
+				hasScalar = true
+				strRules = mergeStringRules(strRules, rule)
+				continue
+			}
+		}
+		if s, ok := scalarFromKind(term.IncompleteKind()); ok {
+			scalar = mergeScalar(scalar, hasScalar, s)
+			hasScalar = true
+		}
+		if termOp != cue.NoOp {
+			l.schema.Diagnostics = append(l.schema.Diagnostics, ir.DiagnosticEntry{
+				Code:     "kyu.go.unsupported_constraint",
+				Severity: ir.SeverityWarning,
+				Message:  fmt.Sprintf("constraint %v is not represented in IR", term),
+				Span:     spanFromPos(term.Pos()),
+			})
+		}
+	}
+
+	if hasScalar && (bounds != nil || strRules != nil) {
+		return loweredValue{
+			shape: ir.PrimitiveShape{
+				Kind:          "primitive",
+				Scalar:        scalar,
+				NumericBounds: bounds,
+				StringRules:   strRules,
+			},
+		}, true, nil
+	}
+	return loweredValue{}, false, nil
+}
+
+func tryLowerStdlibStringCall(args []cue.Value) *ir.StringRules {
+	fnPath := fmt.Sprint(args[0])
+	n, err := args[1].Uint64()
+	if err != nil {
+		return nil
+	}
+	switch {
+	case strings.HasSuffix(fnPath, "MinRunes"):
+		return &ir.StringRules{MinChars: new(n)}
+	case strings.HasSuffix(fnPath, "MaxRunes"):
+		return &ir.StringRules{MaxChars: new(n)}
+	default:
+		return nil
+	}
+}
+
+func tryLowerUnaryOp(op cue.Op, args []cue.Value) (ir.Shape, bool) {
+	if len(args) != 1 {
+		return nil, false
+	}
+	arg := args[0]
+	switch op {
+	case cue.GreaterThanOp, cue.GreaterThanEqualOp, cue.LessThanOp, cue.LessThanEqualOp:
+		edge := ir.EdgeExclusive
+		if op == cue.GreaterThanEqualOp || op == cue.LessThanEqualOp {
+			edge = ir.EdgeInclusive
+		}
+		isMin := op == cue.GreaterThanOp || op == cue.GreaterThanEqualOp
+		return boundShapeFromValue(arg, edge, isMin)
+	case cue.RegexMatchOp, cue.NotRegexMatchOp:
+		pattern, err := arg.String()
+		if err != nil {
+			return nil, false
+		}
+		rules := &ir.StringRules{}
+		if op == cue.RegexMatchOp {
+			rules.Patterns = []string{pattern}
+		} else {
+			rules.NegatedPatterns = []string{pattern}
+		}
+		return ir.PrimitiveShape{
+			Kind:        "primitive",
+			Scalar:      ir.ScalarString,
+			StringRules: rules,
+		}, true
+	case cue.NotEqualOp:
+		if str, err := arg.String(); err == nil && str == "" {
+			return ir.PrimitiveShape{
+				Kind:        "primitive",
+				Scalar:      ir.ScalarString,
+				StringRules: &ir.StringRules{NonEmpty: true},
+			}, true
+		}
+		return nil, false
+	case cue.NoOp, cue.AndOp, cue.OrOp, cue.SelectorOp, cue.IndexOp, cue.SliceOp, cue.CallOp,
+		cue.BooleanAndOp, cue.BooleanOrOp, cue.EqualOp, cue.NotOp, cue.AddOp, cue.SubtractOp,
+		cue.MultiplyOp, cue.FloatQuotientOp, cue.InterpolationOp, cue.SpreadOp:
+		return nil, false
+	default:
+		return nil, false
+	}
+}
+
+func boundShapeFromValue(arg cue.Value, edge ir.BoundEdge, isMin bool) (ir.Shape, bool) {
+	//nolint:exhaustive // cue.Kind is an adt bitmask; only concrete numeric kinds carry bounds.
+	switch arg.Kind() {
+	case cue.IntKind:
+		var bi big.Int
+		if err := arg.Decode(&bi); err != nil {
+			return nil, false
+		}
+		b := &ir.IntBound{Limit: bi.String(), Edge: edge}
+		nb := &ir.NumericBounds{}
+		if isMin {
+			nb.IntMin = b
+		} else {
+			nb.IntMax = b
+		}
+		return ir.PrimitiveShape{
+			Kind:          "primitive",
+			Scalar:        ir.ScalarNumber,
+			NumericBounds: nb,
+		}, true
+	case cue.FloatKind:
+		f, err := arg.Float64()
+		if err != nil {
+			return nil, false
+		}
+		b := &ir.FloatBound{Limit: strconv.FormatFloat(f, 'f', -1, 64), Edge: edge}
+		nb := &ir.NumericBounds{}
+		if isMin {
+			nb.FloatMin = b
+		} else {
+			nb.FloatMax = b
+		}
+		return ir.PrimitiveShape{
+			Kind:          "primitive",
+			Scalar:        ir.ScalarNumber,
+			NumericBounds: nb,
+		}, true
+	case cue.BottomKind, cue.NullKind, cue.BoolKind, cue.StringKind, cue.BytesKind, cue.StructKind, cue.ListKind, cue.NumberKind, cue.TopKind:
+		return nil, false
+	default:
+		return nil, false
+	}
+}
+
+func (l *lowerer) lowerDisjunction(pathID string, whole cue.Value, rawArgs []cue.Value, mode collapseMode) (loweredValue, error) {
+	flat := flattenOp(cue.OrOp, rawArgs)
+	defVal, hasDefault := whole.Default()
+	var defLit ir.Literal
+	if hasDefault {
+		if lit, ok := extractConcreteLiteral(defVal); ok {
+			defLit = lit
+		}
+	}
+
+	type armRecord struct {
+		id        string
+		isDefault bool
+		raw       cue.Value
+		lowered   loweredValue
+	}
+	arms := make([]armRecord, 0, len(flat))
+	for idx, arm := range flat {
+		armID := fmt.Sprintf("%s.%d", pathID, idx)
+		lowered, err := l.lowerValue(armID, arm, collapseStandalone)
+		if err != nil {
+			return loweredValue{}, err
+		}
+		isDef := hasDefault && arm.Equals(defVal)
+		arms = append(arms, armRecord{id: armID, isDefault: isDef, raw: arm, lowered: lowered})
+	}
+
+	if mode == collapseStructField && len(arms) == 2 {
+		a, b := arms[0], arms[1]
+		if collapsed, ok := tryCollapseGoPair(a.isDefault, a.raw, a.lowered, b.raw, b.lowered, defLit); ok {
+			return collapsed, nil
+		}
+		if collapsed, ok := tryCollapseGoPair(b.isDefault, b.raw, b.lowered, a.raw, a.lowered, defLit); ok {
+			return collapsed, nil
+		}
+	}
+
+	branches := make([]ir.DisjunctionBranch, 0, len(arms))
+	for _, arm := range arms {
+		var lit ir.Literal
+		if ls, ok := arm.lowered.shape.(ir.LiteralShape); ok {
+			lit = ls.Literal
+		}
+		branchID := l.registerOrRef(arm.id, arm.id, arm.lowered.shape)
+		branches = append(branches, ir.DisjunctionBranch{
+			SchemaID:  branchID,
+			IsDefault: arm.isDefault,
+			Literal:   lit,
+		})
+	}
+
+	form, tagField := classifyDisjunction(branches, l.schema.Definitions)
+	return loweredValue{
+		shape: ir.DisjunctionShape{
+			Kind:     "disjunction",
+			Form:     form,
+			TagField: tagField,
+			Branches: branches,
+		},
+	}, nil
+}
+
+func (l *lowerer) lowerStruct(pathID string, v cue.Value) (loweredValue, error) {
+	openness := ir.OpennessOpen
+	if v.IsClosed() {
+		openness = ir.OpennessClosed
+	}
+
+	iter, err := v.Fields(cue.Definitions(false), cue.Optional(true))
+	if err != nil {
+		return loweredValue{}, cueErr("kyu.go.eval_error", err)
+	}
+
+	fields := []ir.StructField{}
+	for iter.Next() {
+		sel := iter.Selector()
+		name := sel.Unquoted()
+		fv := iter.Value()
+		childID := pathID + "." + name
+		lowered, err := l.lowerValue(childID, fv, collapseStructField)
+		if err != nil {
+			return loweredValue{}, err
+		}
+		schemaID := l.registerOrRef(childID, name, lowered.shape)
+		ct := sel.ConstraintType()
+		fields = append(fields, ir.StructField{
+			Name:           name,
+			SchemaID:       schemaID,
+			Optional:       ct == cue.OptionalConstraint,
+			Required:       ct == cue.RequiredConstraint,
+			Nullable:       lowered.nullable,
+			DefaultLiteral: lowered.defaultLiteral,
+			Docs:           docsFromGroups(fv.Doc()),
+			Span:           spanFromPos(fv.Pos()),
+			Attributes:     extractAttrs(fv, cue.FieldAttr),
+		})
+	}
+
+	var patterns []ir.PatternConstraint
+	anyStr := v.LookupPath(cue.MakePath(cue.AnyString))
+	if anyStr.Exists() {
+		entryID := pathID + ".$entry"
+		lowered, err := l.lowerValue(entryID, anyStr, collapseStandalone)
+		if err != nil {
+			return loweredValue{}, err
+		}
+		entrySchema := l.registerOrRef(entryID, "Entry", lowered.shape)
+		patterns = append(patterns, ir.PatternConstraint{
+			EntrySchema: entrySchema,
+		})
+	}
+
+	if len(fields) == 0 && len(patterns) == 1 {
+		return loweredValue{
+			shape: ir.MapShape{
+				Kind:        "map",
+				KeyPattern:  patterns[0].KeyPattern,
+				EntrySchema: patterns[0].EntrySchema,
+			},
+		}, nil
+	}
+
+	if openness == ir.OpennessClosed && len(patterns) > 0 {
+		openness = ir.OpennessClosedWithPattern
+	}
+
+	return loweredValue{
+		shape: ir.StructShape{
+			Kind:     "struct",
+			Openness: openness,
+			Fields:   fields,
+			Patterns: patterns,
+		},
+	}, nil
+}
+
+func (l *lowerer) lowerList(pathID string, v cue.Value) (loweredValue, error) {
+	iter, err := v.List()
+	if err != nil {
+		return loweredValue{}, cueErr("kyu.go.eval_error", err)
+	}
+	var elemIDs []string
+	idx := 0
+	for iter.Next() {
+		elemID := fmt.Sprintf("%s.%d", pathID, idx)
+		lowered, err := l.lowerValue(elemID, iter.Value(), collapseStandalone)
+		if err != nil {
+			return loweredValue{}, err
+		}
+		registered := l.registerOrRef(elemID, fmt.Sprintf("Elem%d", idx), lowered.shape)
+		elemIDs = append(elemIDs, registered)
+		idx++
+	}
+
+	anyElem := v.LookupPath(cue.MakePath(cue.AnyIndex))
+	if len(elemIDs) == 0 && anyElem.Exists() {
+		elemID := pathID + ".$elem"
+		lowered, err := l.lowerValue(elemID, anyElem, collapseStandalone)
+		if err != nil {
+			return loweredValue{}, err
+		}
+		element := l.registerOrRef(elemID, "Item", lowered.shape)
+		return loweredValue{
+			shape: ir.ListShape{
+				Kind:    "list",
+				Element: element,
+			},
+		}, nil
+	}
+
+	var tail string
+	if anyElem.Exists() {
+		tailID := pathID + ".$tail"
+		lowered, err := l.lowerValue(tailID, anyElem, collapseStandalone)
+		if err != nil {
+			return loweredValue{}, err
+		}
+		tail = l.registerOrRef(tailID, "Tail", lowered.shape)
+	}
+	if elemIDs == nil {
+		elemIDs = []string{}
+	}
+	return loweredValue{
+		shape: ir.TupleShape{
+			Kind:     "tuple",
+			Elements: elemIDs,
+			Tail:     tail,
+		},
+	}, nil
+}
+
+func (l *lowerer) registerOrRef(childID, name string, shape ir.Shape) string {
+	if ref, ok := shape.(ir.RefShape); ok {
+		return ref.Target
+	}
+	l.schema.Definitions[childID] = ir.Definition{
+		ID:       childID,
+		CuePath:  childID,
+		RustStem: toRustStem(name),
+		Shape:    shape,
+	}
+	return childID
+}
+
+func flattenOp(target cue.Op, args []cue.Value) []cue.Value {
+	var out []cue.Value
+	for _, arg := range args {
+		op, sub := arg.Expr()
+		if op == target && len(sub) > 1 {
+			out = append(out, flattenOp(target, sub)...)
+		} else {
+			out = append(out, arg)
+		}
+	}
+	return out
+}
+
+func extractConcreteLiteral(v cue.Value) (ir.Literal, bool) {
+	if !v.IsConcrete() {
+		return nil, false
+	}
+	//nolint:exhaustive // cue.Kind is an adt bitmask; only concrete scalar kinds produce literals.
+	switch v.Kind() {
+	case cue.NullKind:
+		return ir.NullLiteral{Kind: "null"}, true
+	case cue.BoolKind:
+		b, err := v.Bool()
+		if err != nil {
+			return nil, false
+		}
+		return ir.BoolLiteral{Kind: "bool", Flag: b}, true
+	case cue.IntKind:
+		var bi big.Int
+		if err := v.Decode(&bi); err != nil {
+			return nil, false
+		}
+		if bi.Cmp(maxI128) > 0 {
+			return ir.UintLiteral{Kind: "uint", Number: bi.String()}, true
+		}
+		return ir.IntLiteral{Kind: "int", Number: bi.String()}, true
+	case cue.FloatKind:
+		f, err := v.Float64()
+		if err != nil {
+			return nil, false
+		}
+		return ir.FloatLiteral{Kind: "float", Decimal: strconv.FormatFloat(f, 'f', -1, 64)}, true
+	case cue.StringKind:
+		s, err := v.String()
+		if err != nil {
+			return nil, false
+		}
+		return ir.StringLiteral{Kind: "string", Text: s}, true
+	case cue.BytesKind:
+		bs, err := v.Bytes()
+		if err != nil {
+			return nil, false
+		}
+		octets := make([]uint16, len(bs))
+		for i, b := range bs {
+			octets[i] = uint16(b)
+		}
+		return ir.BytesLiteral{Kind: "bytes", Bytes: octets}, true
+	case cue.BottomKind, cue.StructKind, cue.ListKind, cue.NumberKind, cue.TopKind:
+		return nil, false
+	default:
+		return nil, false
+	}
+}
+
+func tryCollapseGoPair(
+	firstDefault bool,
+	firstRaw cue.Value,
+	first loweredValue,
+	secondRaw cue.Value,
+	second loweredValue,
+	defLit ir.Literal,
+) (loweredValue, bool) {
+	if firstDefault && isLiteralShape(first.shape) && !isLiteralShape(second.shape) {
+		if isNullShape(first.shape) && !isNullShape(second.shape) {
+			return loweredValue{
+				shape:          second.shape,
+				defaultLiteral: defLit,
+				nullable:       true,
+			}, true
+		}
+		if secondRaw.Unify(firstRaw).Err() == nil {
+			return loweredValue{
+				shape:          second.shape,
+				defaultLiteral: defLit,
+				nullable:       second.nullable,
+			}, true
+		}
+		return loweredValue{}, false
+	}
+	if isNullShape(first.shape) && !isNullShape(second.shape) {
+		return loweredValue{
+			shape:          second.shape,
+			defaultLiteral: second.defaultLiteral,
+			nullable:       true,
+		}, true
+	}
+	return loweredValue{}, false
+}
+
+func isLiteralShape(s ir.Shape) bool {
+	_, ok := s.(ir.LiteralShape)
+	return ok
+}
+
+func isNullShape(s ir.Shape) bool {
+	switch typed := s.(type) {
+	case ir.LiteralShape:
+		_, ok := typed.Literal.(ir.NullLiteral)
+		return ok
+	case ir.PrimitiveShape:
+		return typed.Scalar == ir.ScalarNull
+	case ir.StructShape, ir.ListShape, ir.TupleShape, ir.MapShape, ir.DisjunctionShape, ir.AliasShape, ir.RefShape, ir.AnyShape, ir.ConstrainedShape:
+		return false
+	default:
+		return false
+	}
+}
+
+func scalarFromKind(k cue.Kind) (ir.Scalar, bool) {
+	//nolint:exhaustive // cue.Kind is an adt bitmask; only scalar kinds map to ir.Scalar.
+	switch k {
+	case cue.NullKind:
+		return ir.ScalarNull, true
+	case cue.BoolKind:
+		return ir.ScalarBool, true
+	case cue.IntKind:
+		return ir.ScalarInt, true
+	case cue.FloatKind:
+		return ir.ScalarFloat, true
+	case cue.NumberKind:
+		return ir.ScalarNumber, true
+	case cue.StringKind:
+		return ir.ScalarString, true
+	case cue.BytesKind:
+		return ir.ScalarBytes, true
+	case cue.BottomKind, cue.StructKind, cue.ListKind, cue.TopKind:
+		return "", false
+	default:
+		return "", false
+	}
+}
+
+func mergeScalar(cur ir.Scalar, has bool, next ir.Scalar) ir.Scalar {
+	if !has || cur == ir.ScalarNumber {
+		return next
+	}
+	if next == ir.ScalarNumber {
+		return cur
+	}
+	return cur
+}

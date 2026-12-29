@@ -6,6 +6,8 @@ use clap::Parser as _;
 use ctl_fixture::{fixtures, suite};
 use insta::{Settings, assert_snapshot};
 use kyu_cli::{Report, SummaryReport, app, cli::Cli, execute, execute_in};
+#[cfg(feature = "go")]
+use kyu_ir::{IR_VERSION, SchemaId};
 use rstest::{Context, rstest};
 
 fn root_mask_settings(root: &Path) -> Settings {
@@ -256,17 +258,9 @@ fn ir_command_returns_schema_ir_document() {
     let report = execute(parsed).expect("ir command should succeed");
     assert!(matches!(report, Report::Ir(_)));
     let json = serde_json::to_string_pretty(&report).expect("ir report should serialize");
-    assert_snapshot!(
-        json,
-        @r#"
-    {
-      "ir_version": 1,
-      "cue_version": "pure",
-      "roots": [],
-      "diagnostics": []
-    }
-    "#
-    );
+    root_mask_settings(root.path()).bind(|| {
+        assert_snapshot!("ir_command_service_json", json);
+    });
 
     let pretty_ir = app().run_from(["kyu", "ir", schema_arg, "--format", "markdown"], execute);
     assert_eq!(pretty_ir, ExitCode::SUCCESS);
@@ -300,6 +294,7 @@ fn generate_renders_markdown_summary() {
 #[case::unknown_ini("configs/bad.ini", false)]
 #[case::yaml("configs/kyu.yaml", cfg!(feature = "yaml-config"))]
 #[case::json("configs/kyu.json", cfg!(feature = "json-config"))]
+#[case::cue("configs/kyu.cue", cfg!(feature = "cue-config"))]
 fn config_file_formats_respect_enabled_features(
     #[case] cfg_rel: &str,
     #[case] expect_success: bool,
@@ -327,25 +322,50 @@ fn config_file_formats_respect_enabled_features(
     assert_eq!(code == ExitCode::SUCCESS, expect_success);
 }
 
+#[cfg(feature = "go")]
 #[rstest]
-fn go_backend_config_reports_unavailable_on_scaffold_ir() {
+fn go_backend_config_extracts_real_go_cue_ir() {
     let tree = fixtures!("basic");
     let suite = suite!();
     let root = suite.scenario("cli_go_cfg").seed(&tree);
     let schema = root.path().join("service.cue");
     let go_cfg = root.path().join("configs/go.toml");
 
-    let code = app().run_from(
-        [
-            "kyu",
-            "--config",
-            go_cfg.to_str().expect("utf-8 go config path"),
-            "ir",
-            schema.to_str().expect("utf-8 schema path"),
-        ],
-        execute,
-    );
-    assert_ne!(code, ExitCode::SUCCESS);
+    let parsed = Cli::try_parse_from([
+        "kyu",
+        "--config",
+        go_cfg.to_str().expect("utf-8 go config path"),
+        "ir",
+        schema.to_str().expect("utf-8 schema path"),
+        "--format",
+        "json",
+    ])
+    .expect("go ir args should parse");
+    let report = execute(parsed).expect("go backend should extract real CUE IR");
+    let Report::Ir(ir) = report else {
+        panic!("expected IR report");
+    };
+    assert_eq!(ir.ir_version, IR_VERSION);
+    assert_eq!(ir.cue_version, "v0.18.1");
+    assert_eq!(ir.roots, [SchemaId::new("service.#Config")]);
+}
+
+#[cfg(feature = "go")]
+#[rstest]
+fn go_backend_rejects_package_filter_on_single_file_target() {
+    let tree = fixtures!("target_errors");
+    let suite = suite!();
+    let root = suite.scenario("cli_go_pkg_file").seed(&tree);
+    let cli = Cli::try_parse_from(["kyu", "--config", "go_pkg_file.toml", "generate"])
+        .expect("args should parse");
+    let err = execute_in(cli, root.path())
+        .expect_err("package filter on single file must fail even with go backend");
+    root_mask_settings(root.path()).bind(|| {
+        assert_snapshot!(
+            err.to_string(),
+            @"target `package` filter `wrong` for `<ROOT>/a/service.cue` is not yet supported"
+        );
+    });
 }
 
 #[rstest]

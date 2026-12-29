@@ -1,0 +1,99 @@
+version: "2"
+linters:
+  default: standard
+  enable:
+    # Closed sets: enum switches and sealed type switches handle every case.
+    - exhaustive
+    - gochecksumtype
+    - asasalint
+    - bidichk
+    - bodyclose
+    - contextcheck
+    - depguard
+    - durationcheck
+    - errchkjson
+    - errname
+    - errorlint
+    - fatcontext
+    - forbidigo
+    - gocheckcompilerdirectives
+    - gocritic
+    - gosec
+    - misspell
+    - modernize
+    - musttag
+    - nilerr
+    - nilnesserr
+    - nilnil
+    - noctx
+    - nolintlint
+    - perfsprint
+    - prealloc
+    - reassign
+    - revive
+    - sloglint
+    - thelper
+    - unconvert
+    - unparam
+    - usestdlibvars
+    - usetesting
+  settings:
+    depguard:
+      rules:
+        json-v1:
+          # Trailing `$` denies v1 while allowing `encoding/json/v2`.
+          deny:
+            - pkg: encoding/json$
+              desc: use encoding/json/v2 and encoding/json/jsontext
+    errcheck:
+      check-type-assertions: true
+    exhaustive:
+      default-signifies-exhaustive: false
+    forbidigo:
+      # Never print to stdout or call `os.Exit` in library code.
+      analyze-types: true
+      forbid:
+        - pattern: ^fmt\.Print.*$
+        - pattern: ^print(ln)?$
+        - pattern: ^log\.
+          pkg: ^log$
+        - pattern: ^os\.Exit$
+          pkg: ^os$
+    gochecksumtype:
+      default-signifies-exhaustive: false
+    gocritic:
+      enabled-tags:
+        - performance
+    govet:
+      enable-all: true
+      disable:
+        # Field order follows meaning, not padding.
+        - fieldalignment
+        # Shadowing err in a nested scope is idiomatic.
+        - shadow
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    sloglint:
+      kv-only: true
+      no-global: all
+    staticcheck:
+      checks:
+        - all
+    usetesting:
+      context-background: true
+      context-todo: true
+  exclusions:
+    rules:
+      # cgo creates underscore symbols in `bridge.go`.
+      - path: ^bridge\.go$
+        linters:
+          - staticcheck
+formatters:
+  enable:
+    - gofumpt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/victor-software-house/kyu/crates/kyu-go/extractor

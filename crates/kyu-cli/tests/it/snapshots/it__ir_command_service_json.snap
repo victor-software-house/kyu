@@ -1,0 +1,88 @@
+---
+source: crates/kyu-cli/tests/it/main.rs
+expression: json
+---
+{
+  "ir_version": 1,
+  "cue_version": "pure",
+  "packages": [
+    {
+      "name": "service",
+      "import_path": "service"
+    }
+  ],
+  "definitions": {
+    "service.#Config": {
+      "id": "service.#Config",
+      "cue_path": "service.#Config",
+      "rust_stem": "Config",
+      "span": {
+        "file": "<ROOT>/service.cue",
+        "line": 3,
+        "column": 1,
+        "byte_start": 17,
+        "byte_end": 62
+      },
+      "shape": {
+        "shape": "struct",
+        "openness": "closed",
+        "fields": [
+          {
+            "name": "name",
+            "schema_id": "service.#Config.name",
+            "optional": false,
+            "required": false,
+            "nullable": false,
+            "span": {
+              "file": "<ROOT>/service.cue",
+              "line": 4,
+              "column": 2,
+              "byte_start": 29,
+              "byte_end": 41
+            }
+          },
+          {
+            "name": "port",
+            "schema_id": "service.#Config.port",
+            "optional": false,
+            "required": false,
+            "nullable": false,
+            "default_literal": {
+              "literal": "int",
+              "number": "8080"
+            },
+            "span": {
+              "file": "<ROOT>/service.cue",
+              "line": 5,
+              "column": 2,
+              "byte_start": 43,
+              "byte_end": 60
+            }
+          }
+        ]
+      }
+    },
+    "service.#Config.name": {
+      "id": "service.#Config.name",
+      "cue_path": "service.#Config.name",
+      "rust_stem": "Name",
+      "shape": {
+        "shape": "primitive",
+        "scalar": "string"
+      }
+    },
+    "service.#Config.port": {
+      "id": "service.#Config.port",
+      "cue_path": "service.#Config.port",
+      "rust_stem": "Port",
+      "shape": {
+        "shape": "primitive",
+        "scalar": "int"
+      }
+    }
+  },
+  "roots": [
+    "service.#Config"
+  ],
+  "diagnostics": []
+}

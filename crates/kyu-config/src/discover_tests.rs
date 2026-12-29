@@ -1,6 +1,8 @@
 use std::path::Path;
 
 use ctl_fixture::{fixtures, suite};
+#[cfg(feature = "cargo-metadata")]
+use indoc::indoc;
 #[cfg(feature = "toml")]
 use insta::{Settings, assert_snapshot};
 use rstest::rstest;
@@ -32,6 +34,57 @@ fn cue_config_requires_evaluator_when_cue_feature_enabled() {
     let err = discover(CallerScope::Cli, root.path(), None, EnvPolicy::Ignore)
         .expect_err("CUE config must require evaluator");
     assert_eq!(err.code(), "kyu.config.cue_evaluator_required");
+    assert_eq!(err.span(), None);
+}
+
+#[cfg(feature = "cue")]
+#[rstest]
+fn cue_config_loads_through_evaluator_hook() {
+    struct FakeCueEval;
+    impl CueConfigEvaluator for FakeCueEval {
+        fn eval_cue_to_json(&self, _path: &Path, _raw: &str) -> Result<String, String> {
+            Ok(String::from(r#"{"preset":"bok","schemars":true}"#))
+        }
+    }
+
+    let tree = fixtures!("cli_cue");
+    let suite = suite!();
+    let root = suite.scenario("cli_cue_with_eval").seed(&tree);
+    let found = discover_with_cue(
+        CallerScope::Cli,
+        root.path(),
+        None,
+        EnvPolicy::Ignore,
+        Some(&FakeCueEval),
+    )
+    .expect("CUE config with evaluator hook should load");
+    assert_eq!(found.config.preset, Preset::Bok);
+    assert!(found.config.schemars);
+    assert_eq!(found.watched_paths, [root.path().join("kyu.cue")]);
+}
+
+#[cfg(feature = "cue")]
+#[rstest]
+fn cue_config_reports_parse_cue_error_when_evaluator_fails() {
+    struct FailingCueEval;
+    impl CueConfigEvaluator for FailingCueEval {
+        fn eval_cue_to_json(&self, _path: &Path, _raw: &str) -> Result<String, String> {
+            Err(String::from("dynamic import requires go backend"))
+        }
+    }
+
+    let tree = fixtures!("cli_cue");
+    let suite = suite!();
+    let root = suite.scenario("cli_cue_fail").seed(&tree);
+    let err = discover_with_cue(
+        CallerScope::Cli,
+        root.path(),
+        None,
+        EnvPolicy::Ignore,
+        Some(&FailingCueEval),
+    )
+    .expect_err("evaluator failure must surface as ParseCue");
+    assert_eq!(err.code(), "kyu.config.parse_cue");
     assert_eq!(err.span(), None);
 }
 
@@ -288,6 +341,18 @@ fn in_code_scope_excludes_nested_crates_under_excluded_prefix() {
         .expect("nested crate under excluded dir should resolve without workspace metadata");
     assert_eq!(excluded.config, Config::default());
     assert_eq!(excluded.watched_paths, [nested.join("Cargo.toml")]);
+}
+
+#[cfg(feature = "cargo-metadata")]
+#[rstest]
+fn literal_workspace_member_overrides_excluded_parent_prefix() {
+    let raw = indoc! {r#"
+        members = ["vendor/kept"]
+        exclude = ["vendor"]
+    "#};
+    let ws: toml::Table = toml::from_str(raw).expect("workspace table should parse");
+    assert!(cargo::workspace_owns_member(&ws, "vendor/kept"));
+    assert!(!cargo::workspace_owns_member(&ws, "vendor/other"));
 }
 
 #[cfg(feature = "cargo-metadata")]

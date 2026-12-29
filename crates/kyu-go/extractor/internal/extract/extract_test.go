@@ -1,0 +1,554 @@
+package extract_test
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/MakeNowJust/heredoc/v2"
+	"github.com/google/go-cmp/cmp"
+
+	"github.com/victor-software-house/kyu/crates/kyu-go/extractor/internal/extract"
+	"github.com/victor-software-house/kyu/crates/kyu-go/extractor/internal/ir"
+)
+
+func TestExtractSource(t *testing.T) {
+	t.Parallel()
+
+	t.Run("declarative service schema", func(t *testing.T) {
+		t.Parallel()
+		src := heredoc.Doc(`
+			// Service runtime definitions.
+			package service
+
+			// HTTP service configuration.
+			#Service: {
+				// Listening port.
+				port: *8080 | (int & >=1 & <=65535)
+				// Optional host name.
+				host?: string & !="" & =~"^[a-z][a-z0-9-]*$"
+				// Nullable upstream proxy.
+				proxy!: null | string
+				// Attached tags.
+				tags: [...string]
+				// Static key-value metadata.
+				labels: {[string]: string}
+				// Output format.
+				format: *"json" | "yaml" @rust(aliases(yaml = "yml"))
+			} @deprecated("use #ServiceV2")
+		`)
+		schema, err := extract.Source(t.Context(), "schemas/service.cue", src)
+		if err != nil {
+			t.Fatalf("Source failed: %v", err)
+		}
+		if schema.IRVersion != ir.Version {
+			t.Fatalf("IRVersion = %d, want %d", schema.IRVersion, ir.Version)
+		}
+		if diff := cmp.Diff([]string{"service.#Service"}, schema.Roots); diff != "" {
+			t.Fatalf("roots mismatch (-want +got):\n%s", diff)
+		}
+		def, ok := schema.Definitions["service.#Service"]
+		if !ok {
+			t.Fatalf("missing definition service.#Service")
+		}
+		if def.RustStem != "Service" {
+			t.Fatalf("RustStem = %q, want %q", def.RustStem, "Service")
+		}
+		if diff := cmp.Diff([]string{"HTTP service configuration."}, def.Docs); diff != "" {
+			t.Fatalf("docs mismatch (-want +got):\n%s", diff)
+		}
+		st, ok := def.Shape.(ir.StructShape)
+		if !ok {
+			t.Fatalf("shape = %T, want ir.StructShape", def.Shape)
+		}
+		if st.Openness != ir.OpennessClosed {
+			t.Fatalf("openness = %q, want %q", st.Openness, ir.OpennessClosed)
+		}
+		if len(st.Fields) != 6 {
+			t.Fatalf("len(fields) = %d, want 6", len(st.Fields))
+		}
+		if !st.Fields[1].Optional || st.Fields[1].Nullable {
+			t.Fatalf("host field optional=%v nullable=%v, want optional=true nullable=false", st.Fields[1].Optional, st.Fields[1].Nullable)
+		}
+		if !st.Fields[2].Required || !st.Fields[2].Nullable {
+			t.Fatalf("proxy field required=%v nullable=%v, want required=true nullable=true", st.Fields[2].Required, st.Fields[2].Nullable)
+		}
+	})
+
+	t.Run("dynamic imports and comprehensions", func(t *testing.T) {
+		t.Parallel()
+		src := heredoc.Doc(`
+			package dyn
+
+			import "strings"
+
+			let prefix = "svc"
+
+			#Dynamic: {
+				name: string & strings.MinRunes(3) & strings.MaxRunes(32)
+				label: "\(prefix)-api"
+				items: [for x in ["a", "b"] { x }]
+			}
+		`)
+		schema, err := extract.Source(t.Context(), "dyn.cue", src)
+		if err != nil {
+			t.Fatalf("Source failed on dynamic CUE: %v", err)
+		}
+		def, ok := schema.Definitions["dyn.#Dynamic"]
+		if !ok {
+			t.Fatalf("missing dyn.#Dynamic")
+		}
+		st, ok := def.Shape.(ir.StructShape)
+		if !ok {
+			t.Fatalf("expected StructShape, got %T", def.Shape)
+		}
+		if len(st.Fields) != 3 {
+			t.Fatalf("len(fields) = %d, want 3", len(st.Fields))
+		}
+		nameDef := schema.Definitions[st.Fields[0].SchemaID]
+		prim, ok := nameDef.Shape.(ir.PrimitiveShape)
+		if !ok || prim.StringRules == nil {
+			t.Fatalf("expected primitive with StringRules for name, got %#v", nameDef.Shape)
+		}
+		wantRules := &ir.StringRules{
+			MinChars: new(uint64(3)),
+			MaxChars: new(uint64(32)),
+		}
+		if diff := cmp.Diff(wantRules, prim.StringRules); diff != "" {
+			t.Fatalf("StringRules mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("recursive definition emits ref without overflowing", func(t *testing.T) {
+		t.Parallel()
+		src := heredoc.Doc(`
+			package tree
+			#Node: {
+				value: string
+				next?: #Node
+				parent?: null | #Node
+			}
+		`)
+		schema, err := extract.Source(t.Context(), "tree.cue", src)
+		if err != nil {
+			t.Fatalf("Source failed on recursive definition: %v", err)
+		}
+		def, ok := schema.Definitions["tree.#Node"]
+		if !ok {
+			t.Fatalf("missing tree.#Node")
+		}
+		st, ok := def.Shape.(ir.StructShape)
+		if !ok {
+			t.Fatalf("expected StructShape, got %T", def.Shape)
+		}
+		if len(st.Fields) != 3 {
+			t.Fatalf("len(fields) = %d, want 3", len(st.Fields))
+		}
+		if st.Fields[1].SchemaID != "tree.#Node" {
+			t.Fatalf("next.SchemaID = %q, want %q", st.Fields[1].SchemaID, "tree.#Node")
+		}
+		if st.Fields[2].SchemaID != "tree.#Node" || !st.Fields[2].Nullable {
+			t.Fatalf("parent = %+v, want SchemaID=tree.#Node Nullable=true", st.Fields[2])
+		}
+	})
+
+	t.Run("emits warning diagnostic for unsupported conjunction constraint", func(t *testing.T) {
+		t.Parallel()
+		src := heredoc.Doc(`
+			#Port: int & >=0 & !=5
+		`)
+		schema, err := extract.Source(t.Context(), "port.cue", src)
+		if err != nil {
+			t.Fatalf("Source failed: %v", err)
+		}
+		found := false
+		for _, diag := range schema.Diagnostics {
+			if diag.Code == "kyu.go.unsupported_constraint" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("expected kyu.go.unsupported_constraint diagnostic, got %+v", schema.Diagnostics)
+		}
+	})
+
+	t.Run("null default, quoted underscore fields, and float tightening", func(t *testing.T) {
+		t.Parallel()
+		src := heredoc.Doc(`
+			#Cfg: {
+				a: *null | string
+				b: string | *null
+				c: *"auto" | int
+				"_id": string
+				_hidden: string
+				ratio: >=1.5 & >=0.5 & <=10.5 & <=2.5
+				whole: int & >=0.5
+			}
+			#TopNullable: null | string
+			#Event: #Start | #Stop
+			#Start: { kind: "start", id: int }
+			#Stop: { kind: "stop", code: int }
+		`)
+		schema, err := extract.Source(t.Context(), "edge.cue", src)
+		if err != nil {
+			t.Fatalf("Source failed: %v", err)
+		}
+		cfg, ok := schema.Definitions["#Cfg"].Shape.(ir.StructShape)
+		if !ok {
+			t.Fatalf("#Cfg shape = %T, want ir.StructShape", schema.Definitions["#Cfg"].Shape)
+		}
+		if len(cfg.Fields) != 6 {
+			t.Fatalf("len(fields) = %d, want 6 (hidden skipped, quoted _id kept)", len(cfg.Fields))
+		}
+		if !cfg.Fields[0].Nullable || cfg.Fields[0].DefaultLiteral == nil {
+			t.Fatalf("field a = %+v, want nullable=true and null default", cfg.Fields[0])
+		}
+		if !cfg.Fields[1].Nullable || cfg.Fields[1].DefaultLiteral == nil {
+			t.Fatalf("field b = %+v, want nullable=true and null default", cfg.Fields[1])
+		}
+		cDef := schema.Definitions[cfg.Fields[2].SchemaID]
+		if _, ok := cDef.Shape.(ir.DisjunctionShape); !ok {
+			t.Fatalf("field c (*\"auto\" | int) should stay DisjunctionShape, got %T", cDef.Shape)
+		}
+		if cfg.Fields[3].Name != "_id" {
+			t.Fatalf("expected quoted _id field, got %q", cfg.Fields[3].Name)
+		}
+		ratioPrim, ok := schema.Definitions[cfg.Fields[4].SchemaID].Shape.(ir.PrimitiveShape)
+		if !ok || ratioPrim.NumericBounds == nil || ratioPrim.NumericBounds.FloatMin.Limit != "1.5" || ratioPrim.NumericBounds.FloatMax.Limit != "2.5" {
+			t.Fatalf("float bounds not tightened: %+v", schema.Definitions[cfg.Fields[4].SchemaID].Shape)
+		}
+		wholePrim, ok := schema.Definitions[cfg.Fields[5].SchemaID].Shape.(ir.PrimitiveShape)
+		if !ok || wholePrim.Scalar != ir.ScalarInt {
+			t.Fatalf("int & >=0.5 shape = %#v, want ScalarInt", schema.Definitions[cfg.Fields[5].SchemaID].Shape)
+		}
+		topNull := schema.Definitions["#TopNullable"].Shape
+		if disj, ok := topNull.(ir.DisjunctionShape); !ok || disj.Form != ir.FormNullable {
+			t.Fatalf("#TopNullable should stay nullable DisjunctionShape, got %#v", topNull)
+		}
+		ev := schema.Definitions["#Event"].Shape
+		if disj, ok := ev.(ir.DisjunctionShape); !ok || disj.Form != ir.FormTaggedStruct || disj.TagField != "kind" {
+			t.Fatalf("forward #Event should classify as tagged_struct(kind), got %#v", ev)
+		}
+	})
+
+	disjCases := []struct {
+		name     string
+		src      string
+		wantForm ir.DisjunctionForm
+		wantTag  string
+	}{
+		{
+			name:     "string enum",
+			src:      `#Kind: *"json" | "yaml" | "toml"`,
+			wantForm: ir.FormStringEnum,
+		},
+		{
+			name:     "literal enum",
+			src:      `#Code: 200 | 404 | 500`,
+			wantForm: ir.FormLiteralEnum,
+		},
+		{
+			name:     "tagged struct",
+			src:      `#Event: { kind: "start", id: int } | { kind: "stop", code: int }`,
+			wantForm: ir.FormTaggedStruct,
+			wantTag:  "kind",
+		},
+		{
+			name:     "untagged struct",
+			src:      `#Shape: { radius: number } | { width: number, height: number }`,
+			wantForm: ir.FormUntagged,
+		},
+	}
+
+	for _, tc := range disjCases {
+		t.Run("disjunction/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			schema, err := extract.Source(t.Context(), "disj.cue", tc.src)
+			if err != nil {
+				t.Fatalf("Source failed: %v", err)
+			}
+			def := schema.Definitions[schema.Roots[0]]
+			disj, ok := def.Shape.(ir.DisjunctionShape)
+			if !ok {
+				t.Fatalf("shape = %T, want DisjunctionShape", def.Shape)
+			}
+			if disj.Form != tc.wantForm || disj.TagField != tc.wantTag {
+				t.Fatalf("got form=%q tag=%q, want form=%q tag=%q", disj.Form, disj.TagField, tc.wantForm, tc.wantTag)
+			}
+		})
+	}
+}
+
+func TestExtractDir(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	files := map[string]string{
+		"base.cue": heredoc.Doc(`
+			package app
+			#Base: { host: string, ... }
+		`),
+		"svc.cue": heredoc.Doc(`
+			package app
+			#Svc: #Base & { port: int }
+		`),
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	schema, err := extract.Dir(t.Context(), dir, "app")
+	if err != nil {
+		t.Fatalf("Dir failed: %v", err)
+	}
+	if _, ok := schema.Definitions["app.#Svc"]; !ok {
+		t.Fatalf("missing app.#Svc in %v", schema.Roots)
+	}
+}
+
+func TestEvalJSON(t *testing.T) {
+	t.Parallel()
+	src := heredoc.Doc(`
+		package kyu
+		let chosen = "bok"
+		preset: chosen
+		schemars: true
+	`)
+	raw, err := extract.EvalJSON(t.Context(), "kyu.cue", src, "")
+	if err != nil {
+		t.Fatalf("EvalJSON failed: %v", err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatalf("unmarshal output: %v", err)
+	}
+	want := map[string]any{
+		"preset":   "bok",
+		"schemars": true,
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatalf("EvalJSON mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestVet(t *testing.T) {
+	t.Parallel()
+	schemaSrc := heredoc.Doc(`
+		package service
+		#Service: {
+			port: int & >=1 & <=65535
+			name: string & !=""
+		}
+	`)
+	cases := []struct {
+		name    string
+		payload string
+		wantOK  bool
+	}{
+		{name: "valid payload", payload: `{"port":8080,"name":"api"}`, wantOK: true},
+		{name: "port out of range", payload: `{"port":70000,"name":"api"}`, wantOK: false},
+		{name: "unknown field rejected on closed def", payload: `{"port":8080,"name":"api","extra":1}`, wantOK: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := extract.Vet(t.Context(), &extract.VetRequest{
+				SchemaFile:   "service.cue",
+				SchemaSource: schemaSrc,
+				Definition:   "#Service",
+				PayloadJSON:  tc.payload,
+			})
+			if tc.wantOK && err != nil {
+				t.Fatalf("expected valid payload, got error: %v", err)
+			}
+			if !tc.wantOK && err == nil {
+				t.Fatalf("expected vet failure for %s", tc.payload)
+			}
+		})
+	}
+}
+
+func TestDispatchBoundsAndErrors(t *testing.T) {
+	t.Parallel()
+
+	t.Run("rejects unknown request fields", func(t *testing.T) {
+		t.Parallel()
+		out := extract.Dispatch([]byte(`{"mode":"extract-source","bogus":true}`))
+		var resp extract.Response
+		if err := json.Unmarshal(out, &resp); err != nil {
+			t.Fatalf("unmarshal response: %v", err)
+		}
+		if resp.OK || resp.Error == nil || resp.Error.Code != "kyu.go.invalid_request" {
+			t.Fatalf("unexpected response: %+v", resp)
+		}
+	})
+
+	t.Run("enforces max response bytes", func(t *testing.T) {
+		t.Parallel()
+		reqBytes, err := json.Marshal(extract.Request{
+			Mode: extract.ModeExtractSource,
+			File: "a.cue",
+			Source: heredoc.Doc(`
+				package a
+				#A: { x: int }
+			`),
+			MaxResponseBytes: 32,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := extract.Dispatch(reqBytes)
+		var resp extract.Response
+		if err := json.Unmarshal(out, &resp); err != nil {
+			t.Fatalf("unmarshal response: %v", err)
+		}
+		if resp.OK || resp.Error == nil || resp.Error.Code != "kyu.extract.response_too_large" {
+			t.Fatalf("expected response_too_large, got: %+v", resp)
+		}
+	})
+
+	t.Run("bytes literal encodes as JSON octet array", func(t *testing.T) {
+		t.Parallel()
+		reqBytes, err := json.Marshal(extract.Request{
+			Mode:   extract.ModeExtractSource,
+			File:   "b.cue",
+			Source: `#B: '\x01\x02'`,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := string(extract.Dispatch(reqBytes))
+		if !strings.Contains(out, `"bytes":[1,2]`) {
+			t.Fatalf("expected JSON integer byte array, got %s", out)
+		}
+	})
+
+	t.Run("panic recovery formats stable error envelope", func(t *testing.T) {
+		t.Parallel()
+		out := extract.PanicResponse("kyu_extract", "simulated boom")
+		var resp extract.Response
+		if err := json.Unmarshal(out, &resp); err != nil {
+			t.Fatalf("unmarshal panic response: %v", err)
+		}
+		if resp.OK || resp.Error == nil || resp.Error.Code != "kyu.go.panic" {
+			t.Fatalf("unexpected panic response: %+v", resp)
+		}
+	})
+
+	t.Run("clamps max uint64 deadline without overflowing", func(t *testing.T) {
+		t.Parallel()
+		reqBytes, err := json.Marshal(extract.Request{
+			Mode:       extract.ModeExtractSource,
+			File:       "max.cue",
+			Source:     `#A: { x: int }`,
+			DeadlineMS: math.MaxUint64,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := extract.Dispatch(reqBytes)
+		var resp struct {
+			OK    bool               `json:"ok"`
+			Error *extract.ErrorBody `json:"error"`
+		}
+		if err := json.Unmarshal(out, &resp); err != nil {
+			t.Fatalf("unmarshal response: %v", err)
+		}
+		if !resp.OK {
+			t.Fatalf("expected OK with MaxUint64 deadline, got error: %+v", resp.Error)
+		}
+	})
+
+	t.Run("does not alias imported definition to same-named local definition", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		modDir := filepath.Join(dir, "cue.mod")
+		pkgDir := filepath.Join(dir, "sub")
+		if err := os.MkdirAll(modDir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(pkgDir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(modDir, "module.cue"), []byte(heredoc.Doc(`
+			module: "example.com/demo@v0"
+			language: {
+				version: "v0.18.0"
+			}
+		`)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(pkgDir, "sub.cue"), []byte(heredoc.Doc(`
+			package sub
+			#Service: {
+				remote_port: int
+			}
+		`)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "main.cue"), []byte(heredoc.Doc(`
+			package app
+			import "example.com/demo/sub"
+			#Service: {
+				local_name: string
+			}
+			#Holder: {
+				ext: sub.#Service
+			}
+		`)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		schema, err := extract.Dir(t.Context(), dir, "app")
+		if err != nil {
+			t.Fatalf("Dir failed: %v", err)
+		}
+		holder, ok := schema.Definitions["app.#Holder"].Shape.(ir.StructShape)
+		if !ok || len(holder.Fields) != 1 {
+			t.Fatalf("unexpected #Holder shape: %#v", schema.Definitions["app.#Holder"].Shape)
+		}
+		if holder.Fields[0].SchemaID == "app.#Service" {
+			t.Fatalf("imported sub.#Service must not resolve to local app.#Service")
+		}
+		extDef, exists := schema.Definitions[holder.Fields[0].SchemaID]
+		if !exists {
+			t.Fatalf("missing definition for %s", holder.Fields[0].SchemaID)
+		}
+		extStruct, ok := extDef.Shape.(ir.StructShape)
+		if !ok || len(extStruct.Fields) != 1 || extStruct.Fields[0].Name != "remote_port" {
+			t.Fatalf("expected imported sub.#Service struct with remote_port, got %#v", extDef.Shape)
+		}
+	})
+
+	t.Run("expired deadline returns timeout error", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeoutCause(
+				t.Context(),
+				time.Hour,
+				errors.New("synthetic extraction timeout"),
+			)
+			defer cancel()
+			time.Sleep(time.Hour)
+			synctest.Wait()
+
+			_, err := extract.Source(ctx, "slow.cue", heredoc.Doc(`
+				package slow
+				#A: { x: int }
+			`))
+			extErr, ok := errors.AsType[*extract.Error](err)
+			if !ok || extErr.Code != "kyu.extract.timeout" {
+				t.Fatalf("expected timeout *extract.Error, got %v", err)
+			}
+		})
+	})
+}

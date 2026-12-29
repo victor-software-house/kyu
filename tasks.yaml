@@ -3,23 +3,8 @@ schema_version: 6
 style:
   timezone: "-03:00"
 prefix: KYU
-active: KYU-003
+active: KYU-004
 queue:
-  - id: KYU-003
-    title: Implement Schema IR and caller-scoped TOML/YAML/JSON config
-    scope: crates/kyu-ir, crates/kyu-config, codegen, schemas
-    outcome: >-
-      kyu-ir defines lossless ir_version 1 types (zero Go crates, zero default
-      proc-macro deps) and kyu-config enforces caller-scoped discovery (CLI
-      standalone .config/kyu.*, .kyu.*, kyu.* only; Cargo.toml metadata only
-      for in-code helpers) across TOML/YAML/JSON and @rust(...) attributes.
-      CUE config loading lands in KYU-004.
-    blocked_by: []
-    acceptance:
-      - rstest and insta snapshots lock IR JSON, caller split, ambiguity errors, and cascade order
-      - schemas/config.cue and schemas/ir.cue validate cleanly with cue vet -c
-    plan: openspec/changes/architecture-plan/proposal.md
-
   - id: KYU-004
     title: Build kyu-pure and opt-in source-built kyu-go frontends
     scope: crates/kyu-pure, crates/kyu-go, crates/kyu-extract, crates/kyu-config
@@ -31,8 +16,7 @@ queue:
       frozen 3-function c-archive C ABI (zero prebuilt build.rs downloads,
       macOS frameworks, DOCS_RS stub ABI); kyu-extract unifies both and wires
       CUE config loading.
-    blocked_by:
-      - KYU-003
+    blocked_by: []
     acceptance:
       - go test -race, fuzz seeds, and golangci-lint pass in CI
       - Panic recovery, deadline timeout, max_response_bytes, DOCS_RS stub, CUE config, and pure-vs-go parity tests pass in CI
@@ -106,6 +90,21 @@ queue:
     plan: openspec/changes/architecture-plan/proposal.md
 
 archive:
+  - id: KYU-003
+    title: Implement Schema IR and caller-scoped TOML/YAML/JSON config
+    scope: crates/kyu-ir, crates/kyu-config, codegen, schemas
+    outcome: >-
+      kyu-ir defines lossless ir_version 1 types (zero Go crates, zero default
+      proc-macro deps) and kyu-config enforces caller-scoped discovery (CLI
+      standalone .config/kyu.*, .kyu.*, kyu.* only; Cargo.toml metadata only
+      for in-code helpers) across TOML/YAML/JSON and @rust(...) attributes.
+      CUE config loading lands in KYU-004.
+    plan: openspec/changes/architecture-plan/proposal.md
+    completed: 2026-12-29T02:01:55
+    evidence:
+      - 'PR #3 (https://github.com/victor-software-house/kyu/pull/3) merged to main at 67afc4b with all checks green and zero open threads'
+    disposition: completed
+
   - id: KYU-002
     title: Scaffold kyu workspace crates, codegen, schemas, and verctl config
     scope: Cargo.toml, crates, codegen, schemas, generated/schemas, .config/ver.toml, .config/packslip.toml

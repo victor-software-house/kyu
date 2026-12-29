@@ -1,36 +1,34 @@
-//! Command-line library backing the `kyu` executable.
+//! CLI library backing the `kyu` binary.
 //!
-//! `kyu-cli` wires [`ctl_core::App`] with `KYU_*` environment bindings,
-//! progressive `kyu skill` and `kyu describe` surfaces, shell completions,
-//! Usage `KDL` export, and structured output formats (`pretty`, `tsv`, `csv`,
-//! `markdown`, and `ANSI`-free `json`).
+//! `kyu-cli` runs [`ctl_core::App`] with `KYU_*` env vars.
+//! It serves `kyu skill`, `kyu describe`, shell completions, and `JSON` output.
 //!
 //! ## Cargo features
 //!
-//! - `pure` *(default)*: pure-Rust declarative `CUE` extractor (`kyu-pure`).
-//! - `go` *(default)*: opt-in source-built Go `CUE` extractor (`kyu-go`).
-//! - `vet` *(default)*: round-trip `cue vet` validation (enables `go`).
-//! - `bok` *(default)*: first-class `bok` emitter preset.
-//! - `garde` *(default)*: `garde` validation preset.
-//! - `newtype-validation` *(default)*: zero-dependency `TryFrom` newtypes.
-//! - `schemars` *(default)*: `schemars::JsonSchema` preset.
-//! - `diagnostics` *(default)*: structured span rendering via
-//!   `ctl-core/diagnostics`.
-//! - `cue-config`: `CUE` standalone config files.
-//! - `yaml-config`: `YAML` standalone config files.
-//! - `json-config`: `JSON` standalone config files.
+//! - `pure` *(default)*: pure-Rust `CUE` frontend (`kyu-pure`).
+//! - `go` *(default)*: source-built Go `CUE` frontend (`kyu-go`).
+//! - `vet` *(default)*: round-trip `cue vet` checks (enables `go`).
+//! - `bok` *(default)*: `bok` preset derives.
+//! - `garde` *(default)*: `garde` check derives.
+//! - `newtype-validation` *(default)*: zero-dep `TryFrom` wrappers.
+//! - `schemars` *(default)*: `schemars::JsonSchema` derives.
+//! - `diagnostics` *(default)*: source-span errors via `ctl-core`.
+//! - `cue-config` *(default)*: `.cue` config files.
+//! - `yaml-config` *(default)*: `.yaml` config files.
+//! - `json-config` *(default)*: `.json` config files.
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 /// Command-line argument definitions.
 pub mod cli;
+mod error;
 /// Progressive `SKILL.md` declaration and command metadata.
 pub mod skill;
 
 use std::{
     collections::BTreeSet,
     env, fs,
-    io::{self, ErrorKind},
+    io::ErrorKind,
     path::{Path, PathBuf},
 };
 
@@ -40,8 +38,10 @@ use ctl_core::{
     prelude::{Document, Present, doc},
     shell::{self, Script},
 };
+pub use error::CliError;
 use kyu_config::{
-    Backend, CallerScope, Config, ConfigError, DiscoveredConfig, EnvPolicy, TargetSpec, discover,
+    Backend, CallerScope, Config, CueConfigEvaluator, DiscoveredConfig, EnvPolicy, TargetSpec,
+    discover_with_cue,
 };
 use kyu_emit::emit_schema;
 #[cfg(any(feature = "pure", feature = "go"))]
@@ -50,75 +50,16 @@ use kyu_extract::Extractor as _;
 use kyu_extract::GoExtractor;
 #[cfg(feature = "pure")]
 use kyu_extract::PureExtractor;
-use kyu_extract::{ExtractError, ExtractRequest};
+use kyu_extract::{ExtractError, ExtractRequest, eval_cue_config};
 use kyu_ir::{DiagnosticEntry, Schema};
 use serde::Serialize;
-use thiserror::Error;
 
-/// Failure returned by `kyu` CLI command execution.
-#[derive(Debug, Error)]
-pub enum CliError {
-    /// Failed to read an input or config file from disk.
-    #[error("failed to read `{path}`")]
-    ReadFile {
-        /// Path that failed to read.
-        path: String,
-        /// Underlying I/O error.
-        #[source]
-        source: io::Error,
-    },
-    /// Failed to write a generated Rust module to disk.
-    #[error("failed to write `{path}`")]
-    WriteFile {
-        /// Destination path that failed to write.
-        path: String,
-        /// Underlying I/O error.
-        #[source]
-        source: io::Error,
-    },
-    /// Required `--schema` path (or `[[targets]]`) was omitted.
-    #[error("no schema given; pass `--schema <PATH>` or configure `[[targets]]`")]
-    MissingSchema,
-    /// Required `--out` path was omitted.
-    #[error("no output path given; pass `--out <PATH>`")]
-    MissingOutput,
-    /// One or more generated Rust files are missing or differ from the schema
-    /// output.
-    #[error("generated module(s) out of date: {paths}; run `kyu generate`")]
-    Drift {
-        /// Comma-separated backtick-quoted paths of missing or stale modules.
-        paths: String,
-    },
-    /// Two configured targets resolved to the same output path.
-    #[error("duplicate target output path `{path}`")]
-    DuplicateTargetOutput {
-        /// Colliding output file path.
-        path: String,
-    },
-    /// A target configured a `package` filter before package filtering is
-    /// wired.
-    #[error("target `package` filter `{package}` for `{schema}` is not yet supported")]
-    UnsupportedPackageFilter {
-        /// Schema path from the target entry.
-        schema: String,
-        /// Configured `CUE` package name.
-        package: String,
-    },
-    /// Schema input points to a directory rather than a single `.cue` file.
-    #[error("directory schema input `{path}` is not yet supported; pass a `.cue` file")]
-    DirectorySchemaUnsupported {
-        /// Directory path passed as schema input.
-        path: String,
-    },
-    /// Configuration decoding failed.
-    #[error(transparent)]
-    Config(#[from] ConfigError),
-    /// Schema extraction failed.
-    #[error(transparent)]
-    Extract(#[from] ExtractError),
-    /// Code emission failed.
-    #[error(transparent)]
-    Emit(#[from] kyu_emit::EmitError),
+struct ExtractCueEvaluator;
+
+impl CueConfigEvaluator for ExtractCueEvaluator {
+    fn eval_cue_to_json(&self, path: &Path, raw: &str) -> Result<String, String> {
+        eval_cue_config(&path.display().to_string(), raw).map_err(|err| err.to_string())
+    }
 }
 
 /// Summary report emitted by `kyu generate` and `kyu check`.
@@ -141,13 +82,13 @@ impl Present for SummaryReport {
     fn present(&self) -> Document {
         let verb = self.command;
         let output = &self.output;
-        let ir_version = self.ir_version.to_string();
-        let bytes = self.bytes.to_string();
+        let ir_version = self.ir_version;
+        let bytes = self.bytes;
         let diagnostics = &self.diagnostics;
         doc! {
             p {
                 code("kyu") " " strong(verb) " " code(output)
-                " (ir_version=" code(ir_version) ", " code(bytes) " bytes)"
+                " (ir_version=" code { #(ir_version) } ", " code { #(bytes) } " bytes)"
             }
             @if !diagnostics.is_empty() {
                 ul {
@@ -179,16 +120,16 @@ impl Present for Report {
         match self {
             Self::Summary(report) => report.present(),
             Self::Ir(schema) => {
-                let version = schema.ir_version.to_string();
+                let version = schema.ir_version;
                 let cue_version = &schema.cue_version;
-                let roots = schema.roots.len().to_string();
-                let diagnostics = schema.diagnostics.len().to_string();
+                let roots = schema.roots.len();
+                let diagnostics = schema.diagnostics.len();
                 doc! {
                     p {
-                        code("kyu ir") " version=" code(version)
+                        code("kyu ir") " version=" code { #(version) }
                         " cue=" code(cue_version)
-                        " roots=" code(roots)
-                        " diagnostics=" code(diagnostics)
+                        " roots=" code { #(roots) }
+                        " diagnostics=" code { #(diagnostics) }
                     }
                 }
             }
@@ -240,34 +181,37 @@ pub fn execute(cli: Cli) -> anyhow::Result<Report> {
 pub fn execute_in(cli: Cli, base_dir: &Path) -> anyhow::Result<Report> {
     match cli.command {
         Command::Generate(args) => {
-            let loaded = discover(
+            let loaded = discover_with_cue(
                 CallerScope::Cli,
                 base_dir,
                 cli.config.as_deref(),
                 EnvPolicy::Include,
+                Some(&ExtractCueEvaluator),
             )?;
             let summary = run_generate(&args, &loaded, base_dir)?;
             Ok(Report::Summary(summary))
         }
         Command::Check(args) => {
-            let loaded = discover(
+            let loaded = discover_with_cue(
                 CallerScope::Cli,
                 base_dir,
                 cli.config.as_deref(),
                 EnvPolicy::Include,
+                Some(&ExtractCueEvaluator),
             )?;
             let summary = run_check(&args, &loaded, base_dir)?;
             Ok(Report::Summary(summary))
         }
         Command::Ir(args) => {
-            let loaded = discover(
+            let loaded = discover_with_cue(
                 CallerScope::Cli,
                 base_dir,
                 cli.config.as_deref(),
                 EnvPolicy::Include,
+                Some(&ExtractCueEvaluator),
             )?;
             let schema_path = base_dir.join(&args.schema);
-            let schema = load_schema(&schema_path, loaded.explicit_backend)?;
+            let schema = load_schema(&schema_path, None, loaded.explicit_backend)?;
             Ok(Report::Ir(schema))
         }
         Command::Completion(cmd) => Ok(Report::Script(cmd.script("kyu")?)),
@@ -280,18 +224,25 @@ enum TargetOp {
     Check,
 }
 
+struct ResolvedTarget {
+    schema: PathBuf,
+    output: PathBuf,
+    package: Option<String>,
+}
+
 fn run_generate(
     args: &GenerateArgs,
     loaded: &DiscoveredConfig,
     base_dir: &Path,
 ) -> Result<SummaryReport, CliError> {
-    let pairs = resolve_target_pairs(
+    let targets = resolve_targets(
         args.schema.as_deref(),
         args.out.as_deref(),
         &loaded.config,
+        loaded.explicit_backend,
         base_dir,
     )?;
-    run_target_pairs(TargetOp::Generate, &pairs, loaded)
+    run_targets(TargetOp::Generate, &targets, loaded)
 }
 
 fn run_check(
@@ -299,32 +250,38 @@ fn run_check(
     loaded: &DiscoveredConfig,
     base_dir: &Path,
 ) -> Result<SummaryReport, CliError> {
-    let pairs = resolve_target_pairs(
+    let targets = resolve_targets(
         args.schema.as_deref(),
         args.out.as_deref(),
         &loaded.config,
+        loaded.explicit_backend,
         base_dir,
     )?;
-    run_target_pairs(TargetOp::Check, &pairs, loaded)
+    run_targets(TargetOp::Check, &targets, loaded)
 }
 
-fn resolve_target_pairs(
+fn resolve_targets(
     schema: Option<&Path>,
     out: Option<&Path>,
     config: &Config,
+    explicit_backend: Option<Backend>,
     base_dir: &Path,
-) -> Result<Vec<(PathBuf, PathBuf)>, CliError> {
+) -> Result<Vec<ResolvedTarget>, CliError> {
     match (schema, out) {
-        (Some(schema_path), Some(out_path)) => {
-            Ok(vec![(base_dir.join(schema_path), base_dir.join(out_path))])
-        }
+        (Some(schema_path), Some(out_path)) => Ok(vec![ResolvedTarget {
+            schema: base_dir.join(schema_path),
+            output: base_dir.join(out_path),
+            package: None,
+        }]),
         (Some(_), None) => Err(CliError::MissingOutput),
         (None, None) if !config.targets.is_empty() => {
             let mut seen_outputs = BTreeSet::new();
             config
                 .targets
                 .iter()
-                .map(|target| resolve_configured_target(target, base_dir, &mut seen_outputs))
+                .map(|target| {
+                    resolve_configured_target(target, explicit_backend, base_dir, &mut seen_outputs)
+                })
                 .collect()
         }
         (None, _) => Err(CliError::MissingSchema),
@@ -333,36 +290,39 @@ fn resolve_target_pairs(
 
 fn resolve_configured_target(
     target: &TargetSpec,
+    explicit_backend: Option<Backend>,
     base_dir: &Path,
     seen_outputs: &mut BTreeSet<PathBuf>,
-) -> Result<(PathBuf, PathBuf), CliError> {
-    target.package.as_deref().map_or_else(
-        || {
-            let schema_path = base_dir.join(&target.schema);
-            let stem = schema_path
-                .file_stem()
-                .and_then(|value| value.to_str())
-                .unwrap_or("generated");
-            let out_path = base_dir.join(&target.out_dir).join(format!("{stem}.rs"));
-            seen_outputs
-                .insert(out_path.clone())
-                .then_some((schema_path, out_path.clone()))
-                .ok_or_else(|| CliError::DuplicateTargetOutput {
-                    path: out_path.display().to_string(),
-                })
-        },
-        |package| {
-            Err(CliError::UnsupportedPackageFilter {
-                schema: target.schema.clone(),
-                package: package.to_owned(),
-            })
-        },
-    )
+) -> Result<ResolvedTarget, CliError> {
+    if let Some(package) = target.package.as_deref()
+        && !matches!(explicit_backend, Some(Backend::Go))
+    {
+        return Err(CliError::UnsupportedPackageFilter {
+            schema: target.schema.clone(),
+            package: package.to_owned(),
+        });
+    }
+    let schema_path = base_dir.join(&target.schema);
+    let stem = schema_path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("generated");
+    let out_path = base_dir.join(&target.out_dir).join(format!("{stem}.rs"));
+    seen_outputs
+        .insert(out_path.clone())
+        .then(|| ResolvedTarget {
+            schema: schema_path,
+            output: out_path.clone(),
+            package: target.package.clone(),
+        })
+        .ok_or_else(|| CliError::DuplicateTargetOutput {
+            path: out_path.display().to_string(),
+        })
 }
 
-fn run_target_pairs(
+fn run_targets(
     op: TargetOp,
-    pairs: &[(PathBuf, PathBuf)],
+    targets: &[ResolvedTarget],
     loaded: &DiscoveredConfig,
 ) -> Result<SummaryReport, CliError> {
     let mut total_bytes = 0usize;
@@ -371,21 +331,25 @@ fn run_target_pairs(
     let mut drifted = Vec::new();
     let mut last_output = String::new();
 
-    for (schema_path, out_path) in pairs {
-        let schema = load_schema(schema_path, loaded.explicit_backend)?;
+    for target in targets {
+        let schema = load_schema(
+            &target.schema,
+            target.package.as_deref(),
+            loaded.explicit_backend,
+        )?;
         ir_version = schema.ir_version;
         let emitted = emit_schema(&schema, &loaded.config)?;
         match op {
-            TargetOp::Generate => write_output(out_path, &emitted.source)?,
+            TargetOp::Generate => write_output(&target.output, &emitted.source)?,
             TargetOp::Check => {
-                if !is_output_fresh(out_path, &emitted.source)? {
-                    drifted.push(format!("`{}`", out_path.display()));
+                if !is_output_fresh(&target.output, &emitted.source)? {
+                    drifted.push(format!("`{}`", target.output.display()));
                 }
             }
         }
         total_bytes = total_bytes.saturating_add(emitted.source.len());
         diagnostics.extend(schema.diagnostics);
-        last_output = out_path.display().to_string();
+        last_output = target.output.display().to_string();
     }
 
     if !drifted.is_empty() {
@@ -433,18 +397,32 @@ fn is_output_fresh(path: &Path, expected: &str) -> Result<bool, CliError> {
     }
 }
 
-fn load_schema(path: &Path, explicit_backend: Option<Backend>) -> Result<Schema, CliError> {
-    if path.is_dir() {
-        return Err(CliError::DirectorySchemaUnsupported {
+fn load_schema(
+    path: &Path,
+    package: Option<&str>,
+    explicit_backend: Option<Backend>,
+) -> Result<Schema, CliError> {
+    match (path.is_dir(), package, explicit_backend) {
+        (true, pkg, Some(Backend::Go)) => {
+            let request = ExtractRequest::from_dir(path, pkg.map(str::to_owned));
+            extract_go(&request).map_err(CliError::from)
+        }
+        (true, _, _) => Err(CliError::DirectorySchemaUnsupported {
             path: path.display().to_string(),
-        });
+        }),
+        (false, Some(pkg), _) => Err(CliError::UnsupportedPackageFilter {
+            schema: path.display().to_string(),
+            package: pkg.to_owned(),
+        }),
+        (false, None, backend) => {
+            let raw = fs::read_to_string(path).map_err(|source| CliError::ReadFile {
+                path: path.display().to_string(),
+                source,
+            })?;
+            let request = ExtractRequest::from_source(path.display().to_string(), raw);
+            extract_request(&request, backend).map_err(CliError::from)
+        }
     }
-    let raw = fs::read_to_string(path).map_err(|source| CliError::ReadFile {
-        path: path.display().to_string(),
-        source,
-    })?;
-    let request = ExtractRequest::from_source(path.display().to_string(), raw);
-    extract_request(&request, explicit_backend).map_err(CliError::from)
 }
 
 fn extract_request(

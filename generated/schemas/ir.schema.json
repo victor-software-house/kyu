@@ -856,7 +856,7 @@
             ]
         },
         "WireI128": {
-            "description": "Signed 128-bit integer encoded as a JSON int (`i64::MIN..=u64::MAX`) or\ncanonical base-10 string (`i128::MIN..=i128::MAX`).",
+            "description": "Signed 128-bit integer encoded as a JSON int (`i64::MIN..=u64::MAX`) or a\nbase-10 string of at most 39 digits; the Rust decoder enforces the exact\n`i128::MIN..=i128::MAX` bounds on string values.",
             "anyOf": [
                 {
                     "type": "integer",
@@ -870,7 +870,7 @@
             ]
         },
         "WireU128": {
-            "description": "Unsigned 128-bit integer encoded as a JSON int (`0..=u64::MAX`) or canonical\nbase-10 string (`0..=u128::MAX`).",
+            "description": "Unsigned 128-bit integer encoded as a JSON int (`0..=u64::MAX`) or a base-10\nstring of at most 39 digits; the Rust decoder enforces `0..=u128::MAX` on\nstring values.",
             "anyOf": [
                 {
                     "type": "integer",
