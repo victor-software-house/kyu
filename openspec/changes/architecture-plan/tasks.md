@@ -1,0 +1,66 @@
+# Tasks: `kyu` phased rollout
+
+Queue rows live in [`tasks.yaml`][tasks].
+Keep versions patch-only at `0.0.0`, `0.0.1-rc.*`, and `0.0.x` via [`verctl`][verctl-repo].
+Never compile Rust on macOS laptops.
+
+## Phase 1: Locked architecture and research (`KYU-001`)
+
+- [x] `KYU-001.1` Survey `libcue`, `cue`, `cue-rs`, `cue-core`, `cue-rust`, `cuengine`, `rscue`, `bok 0.0.5`, `ctl-core`, `cue v0.18.1`, sibling `codegen/` patterns, and crates.io names.
+  Verify: [`research.md`][research] pins every inspected repo by commit SHA and records free `kyu` crate names.
+  - 2026-12-28 UTC: Verified all 7 repos, `rscue-parser` (~16 crates) vs `rscue-evaluator` (210 crates), `cue` v0.18.1 (23 MB), and `kyu` HTTP 404 on crates.io.
+- [x] `KYU-001.2` Author locked OpenSpec proposal, design, specs, decisions, and `tasks.yaml` (including `KYU-009` horizon row).
+  Verify: `mise run specs`, `mise run specs:budget`, `lint:md`, `lint:prose`, and `qctl check` pass.
+- [ ] `KYU-001.3` Operator reviews and approves the locked plan PR on `victor-software-house/kyu` before scaffolding starts.
+  Verify: operator approval recorded on the plan PR and the plan PR merged to `main`.
+
+## Phase 2: Workspace scaffold and `verctl` wiring (`KYU-002`)
+
+- [ ] `KYU-002.1` Scaffold `crates/kyu-{ir,config,pure,go,extract,emit,macros,cli}/`, excluded `codegen/`, `schemas/`, `generated/schemas/`, `mise` tasks (`codegen:check`, `check:schemas`), `deny.toml` (`syn 1`/`2` bans and `ctl-core` wrapper only), `.config/ver.yaml`, and `OIDC` `release.yml`.
+  Verify: `mise run verify`, `mise run codegen:check`, and `mise run check:schemas` pass in CI.
+
+## Phase 3: Schema `IR` and caller-scoped config (`KYU-003`)
+
+- [ ] `KYU-003.1` Implement `kyu-ir` (`ir_version: 1`, zero Go crates, zero default proc-macro deps) and `schemas/ir.cue` with additive `serde`, `schema`, and `bok` features.
+  Verify: `rstest` and `insta` `IR` snapshot tests pass in CI.
+- [ ] `KYU-003.2` Implement `kyu-config`, `schemas/config.cue`, `codegen/` grammar, CLI standalone discovery (`.config/kyu.*`, `.kyu.*`, `kyu.*`), in-code `Cargo.toml` metadata discovery (`[workspace/package.metadata.kyu]`), `TOML`/`YAML`/`JSON` loading, and `@rust(...)` validation.
+  Verify: `mise run codegen:check`, `mise run check:schemas`, ambiguity, caller-split, and cascade tests pass.
+
+## Phase 4: Pure-Rust and Go v0.18.1 frontends (`KYU-004`)
+
+- [ ] `KYU-004.1` Implement `kyu-pure` over private `rscue-parser` + `rscue-core` (~16 crates, pure Rust, zero Go) with `File.comments` doc extraction, declarative schema lowering, and `kyu.pure.unsupported_dynamic` diagnostics.
+  Verify: pure-Rust fixture tests, doc-comment tests, and dynamic-feature error snapshots pass in CI.
+- [ ] `KYU-004.2` Build `extractor/` (`go 1.27`, `cuelang.org/go v0.18.1`) and `kyu-go` source-built `c-archive` (`kyu_extract`, `kyu_vet`, `kyu_free`, macOS links, `DOCS_RS` stubs, no prebuilt fetch).
+  Wire `kyu-extract` parity and `CUE` config loading.
+  Verify: `go test -race -count=1 ./...`, fuzz seeds, `golangci-lint`, panic, deadline, size cap, `DOCS_RS`, and parity tests pass in CI.
+
+## Phase 5: Pure-Rust emitter, `kyu::codegen`, and `0.0.0` bootstrap (`KYU-005`)
+
+- [ ] `KYU-005.1` Implement `kyu-emit` (`quote`, `syn 3`, `prettyplease`, plain `serde` preset) and `kyu::codegen` (`Generator::builder().root(repo_root())...sync(mode)` with zero `../..` paths).
+  Verify: generated `.rs.snap` snapshots and `kyu::codegen` drift checks pass full workspace lints in CI.
+- [ ] `KYU-005.2` Run local token-authenticated `mise run release:bootstrap` once per implemented crate (`0.0.0`, `trustpub_only = true`, zero empty stubs), then cut `0.0.1-rc.1` through CI `OIDC` trusted publishing.
+  Verify: crates.io lists each implemented crate with `trustpub_only = true` and `mise run check:registry` passes.
+
+## Phase 6: `bok 0.0.5`, validation, and `schemars` presets (`KYU-006`)
+
+- [ ] `KYU-006.1` Add first-class `bok 0.0.5` preset (`EnumStr` with single-source `serde`, `Copy` default, `aliases`, `Builder`, `With`, `Getter`, `Partial`) plus `garde`, `TryFrom` newtype, and `schemars` presets; publish next `0.0.1-rc.*` via `OIDC`.
+  Verify: `rstest`, `insta`, and `trybuild` compile-fail tests pass in CI.
+
+## Phase 7: CLI, `kyu-macros`, `build-rs`, and `*_tool.cue` (`KYU-007`)
+
+- [ ] `KYU-007.1` Build `kyu-cli` (`kyu` binary on `ctl-core` with `Diagnostic`, `Text`, `ANSI`-free JSON envelopes, `generate`, `check`, `vet`, `ir dump`, `schema export`, and `init --codegen`).
+  Verify: terminal and JSON diagnostic snapshots pass with zero `ANSI` in JSON mode.
+- [ ] `KYU-007.2` Build IDE-ready `kyu-macros` (`cue_include!` on `kyu-pure` only, pure Rust, zero Go, `CompleteWithBraces`, `const _: fn()` probes), opt-in `build-rs`, and `*_tool.cue` recipe.
+  Bootstrap `kyu-cli` and `kyu-macros` locally at `0.0.0` once their code lands, then ship next `0.0.1-rc.*` via `OIDC`.
+  Verify: `mise run check:features`, `trybuild` macro tests, example tests, and `mise run check:registry` pass.
+
+## Phase 8: Round-trip `cue vet`, CLI releases, and `0.0.1` graduation (`KYU-008`)
+
+- [ ] `KYU-008.1` Add end-to-end `cue vet` round-trip tests covering valid and invalid payloads across every preset against real Go `CUE` v0.18.1.
+  Verify: CI validates every fixture round-trip cleanly.
+- [ ] `KYU-008.2` Ship CI-built `kyu` CLI GitHub Releases (`linux-x64`, `linux-arm64`, `macos-arm64` with checksums for `mise`) and cut `0.0.1` via `verctl` `OIDC`.
+  Verify: release workflow ships signed CLI tarballs and verified `0.0.1` crates.io packages.
+
+[tasks]: ../../../tasks.yaml
+[research]: research.md
+[verctl-repo]: https://github.com/victor-software-house/verctl
