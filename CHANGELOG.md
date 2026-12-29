@@ -1,5 +1,9 @@
 # Changelog
 
+## kyu [0.0.1-rc.3](https://github.com/victor-software-house/kyu/compare/v0.0.1-rc.2...v0.0.1-rc.3) - 2026-12-29
+
+- Add `cue vet` round-trip tests across all presets, ship signed `packslip` CLI archives for macOS and Linux, and cut `0.0.1` ([`d9dc955`](https://github.com/victor-software-house/kyu/commit/d9dc955219e38d180d8f03d54c9ab30dd034fa9d)).
+
 ## kyu [0.0.1-rc.2](https://github.com/victor-software-house/kyu/compare/v0.0.1-rc.1...v0.0.1-rc.2) - 2026-12-29
 
 ### Breaking
