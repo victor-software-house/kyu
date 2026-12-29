@@ -1,10 +1,8 @@
 name: Release
 
-# Runs verctl's reusable release workflow on push to main and workflow_dispatch.
-# Pairs with .config/ver.toml for OIDC trusted publishing.
+# Runs verctl's reusable release workflow via workflow_dispatch until the
+# one-time local 0.0.0 bootstrap completes; add push on main afterwards.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 concurrency:
