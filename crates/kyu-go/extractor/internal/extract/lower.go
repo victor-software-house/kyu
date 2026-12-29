@@ -227,7 +227,7 @@ func (l *lowerer) lowerValue(pathID string, v cue.Value, mode collapseMode) (low
 
 	// List checks (`[...string] & list.MinItems(1)`) fail `v.Err()` on the
 	// open-list default `[]`, so lower them before `v.Err()`.
-	if op == cue.AndOp && len(args) > 1 {
+	if op == cue.AndOp && len(args) > 1 && (v.IncompleteKind() == cue.BottomKind || v.IncompleteKind()&cue.ListKind != 0) {
 		if lowered, handled, err := l.tryLowerListConjunction(pathID, args); handled || err != nil {
 			if err == nil && lowered.defaultLiteral == nil {
 				lowered.defaultLiteral = attachedDefault
@@ -251,6 +251,34 @@ func (l *lowerer) lowerValue(pathID string, v cue.Value, mode collapseMode) (low
 
 	if shape, ok := tryLowerUnaryOp(op, args); ok {
 		return loweredValue{shape: shape, defaultLiteral: attachedDefault}, nil
+	}
+
+	if rule := tryLowerStdlibListTerm(v, op, args); rule != nil {
+		anyID := l.registerOrRef(pathID+".$elem", "Item", ir.AnyShape{Kind: "any"})
+		return loweredValue{
+			shape: ir.ListShape{
+				Kind:    "list",
+				Element: anyID,
+				Rules:   rule,
+			},
+			defaultLiteral: attachedDefault,
+		}, nil
+	}
+	if op == cue.CallOp && v.Kind() != cue.ListKind && v.IncompleteKind()&cue.ListKind != 0 {
+		l.schema.Diagnostics = append(l.schema.Diagnostics, ir.DiagnosticEntry{
+			Code:     "kyu.go.unsupported_constraint",
+			Severity: ir.SeverityWarning,
+			Message:  fmt.Sprintf("constraint %v is not represented in IR", v),
+			Span:     spanFromPos(v.Pos()),
+		})
+		anyID := l.registerOrRef(pathID+".$elem", "Item", ir.AnyShape{Kind: "any"})
+		return loweredValue{
+			shape: ir.ListShape{
+				Kind:    "list",
+				Element: anyID,
+			},
+			defaultLiteral: attachedDefault,
+		}, nil
 	}
 
 	if !hasDefault {
@@ -301,12 +329,16 @@ func (l *lowerer) tryLowerConjunction(pathID string, whole cue.Value, args []cue
 		lowered, err := l.lowerStruct(pathID, whole)
 		return lowered, true, err
 	}
+	if whole.IncompleteKind() == cue.ListKind {
+		return loweredValue{}, false, nil
+	}
 
 	var (
-		hasScalar bool
-		scalar    ir.Scalar
-		bounds    *ir.NumericBounds
-		strRules  *ir.StringRules
+		hasScalar   bool
+		scalar      ir.Scalar
+		bounds      *ir.NumericBounds
+		strRules    *ir.StringRules
+		unsupported []cue.Value
 	)
 	for _, term := range flattenOp(cue.AndOp, args) {
 		termOp, termArgs := term.Expr()
@@ -332,6 +364,12 @@ func (l *lowerer) tryLowerConjunction(pathID string, whole cue.Value, args []cue
 			hasScalar = true
 		}
 		if termOp != cue.NoOp {
+			unsupported = append(unsupported, term)
+		}
+	}
+
+	if hasScalar && (bounds != nil || strRules != nil) {
+		for _, term := range unsupported {
 			l.schema.Diagnostics = append(l.schema.Diagnostics, ir.DiagnosticEntry{
 				Code:     "kyu.go.unsupported_constraint",
 				Severity: ir.SeverityWarning,
@@ -339,9 +377,6 @@ func (l *lowerer) tryLowerConjunction(pathID string, whole cue.Value, args []cue
 				Span:     spanFromPos(term.Pos()),
 			})
 		}
-	}
-
-	if hasScalar && (bounds != nil || strRules != nil) {
 		return loweredValue{
 			shape: ir.PrimitiveShape{
 				Kind:          "primitive",
@@ -355,19 +390,23 @@ func (l *lowerer) tryLowerConjunction(pathID string, whole cue.Value, args []cue
 }
 
 func (l *lowerer) tryLowerListConjunction(pathID string, args []cue.Value) (loweredValue, bool, error) {
+	terms, err := l.flattenListTerms(args, 0, make(map[string]struct{}))
+	if err != nil {
+		return loweredValue{}, true, err
+	}
 	var (
 		hasList     bool
 		listTerm    cue.Value
 		listRules   *ir.ListRules
 		unsupported []cue.Value
 	)
-	for _, term := range flattenListTerms(args, 0) {
+	for _, term := range terms {
 		termOp, termArgs := term.Expr()
 		if rule := tryLowerStdlibListTerm(term, termOp, termArgs); rule != nil {
 			listRules = mergeListRules(listRules, rule)
 			continue
 		}
-		if termOp == cue.CallOp && term.IncompleteKind()&cue.ListKind != 0 {
+		if termOp == cue.CallOp && term.Kind() != cue.ListKind && term.IncompleteKind()&cue.ListKind != 0 {
 			if err := term.Err(); err != nil {
 				return loweredValue{}, true, cueErr("kyu.go.eval_error", err)
 			}
@@ -418,19 +457,36 @@ func (l *lowerer) tryLowerListConjunction(pathID string, args []cue.Value) (lowe
 	return loweredValue{shape: ls}, true, nil
 }
 
-func flattenListTerms(args []cue.Value, depth int) []cue.Value {
+func (l *lowerer) flattenListTerms(args []cue.Value, depth int, visited map[string]struct{}) ([]cue.Value, error) {
 	var out []cue.Value
 	for _, arg := range args {
+		if err := checkDeadline(l.ctx); err != nil {
+			return nil, err
+		}
 		if depth >= maxLowerDepth {
+			out = append(out, arg)
+			continue
+		}
+		if arg.IncompleteKind() != cue.BottomKind && arg.IncompleteKind()&cue.ListKind == 0 {
 			out = append(out, arg)
 			continue
 		}
 		op, sub := arg.Expr()
 		if op == cue.AndOp && len(sub) > 1 {
-			out = append(out, flattenListTerms(sub, depth+1)...)
+			nested, err := l.flattenListTerms(sub, depth+1, visited)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, nested...)
 			continue
 		}
 		if refRoot, refPath := arg.ReferencePath(); refRoot.Exists() && len(refPath.Selectors()) > 0 {
+			key := refVisitKey(refRoot, refPath)
+			if _, seen := visited[key]; seen {
+				continue
+			}
+			visited[key] = struct{}{}
+
 			target := cue.Dereference(arg)
 			if !target.Exists() {
 				target = refRoot.LookupPath(refPath)
@@ -438,18 +494,38 @@ func flattenListTerms(args []cue.Value, depth int) []cue.Value {
 			if target.Exists() {
 				targetOp, targetSub := target.Expr()
 				if targetOp == cue.AndOp && len(targetSub) > 1 {
-					out = append(out, flattenListTerms(targetSub, depth+1)...)
+					nested, err := l.flattenListTerms(targetSub, depth+1, visited)
+					if err != nil {
+						return nil, err
+					}
+					out = append(out, nested...)
 					continue
 				}
 				if tRoot, tPath := target.ReferencePath(); tRoot.Exists() && len(tPath.Selectors()) > 0 {
-					out = append(out, flattenListTerms([]cue.Value{target}, depth+1)...)
+					nested, err := l.flattenListTerms([]cue.Value{target}, depth+1, visited)
+					if err != nil {
+						return nil, err
+					}
+					out = append(out, nested...)
+					continue
+				}
+				if tryLowerStdlibListTerm(target, targetOp, targetSub) != nil ||
+					(targetOp == cue.CallOp && target.Kind() != cue.ListKind && target.IncompleteKind()&cue.ListKind != 0) {
+					out = append(out, target)
 					continue
 				}
 			}
 		}
 		out = append(out, arg)
 	}
-	return out
+	return out, nil
+}
+
+func refVisitKey(root cue.Value, path cue.Path) string {
+	if inst := root.BuildInstance(); inst != nil {
+		return fmt.Sprintf("inst:%p:%s", inst, path.String())
+	}
+	return fmt.Sprintf("src:%p:%s", root.Source(), path.String())
 }
 
 func tryLowerStdlibListTerm(term cue.Value, op cue.Op, args []cue.Value) *ir.ListRules {

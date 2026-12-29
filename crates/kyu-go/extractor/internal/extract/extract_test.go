@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -776,6 +777,130 @@ func TestDispatchBoundsAndErrors(t *testing.T) {
 					t.Fatalf("expected kyu.go.eval_error, got %v", err)
 				}
 			})
+		}
+	})
+
+	t.Run("unwraps referenced standalone list validators", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name string
+			src  string
+		}{
+			{
+				name: "exported validator definitions",
+				src: heredoc.Doc(`
+					package rules
+					import "list"
+					#MinOne: list.MinItems(1)
+					#Sorted: list.IsSortedStrings()
+					#Cfg: {
+						tags: [...string] & #MinOne & #Sorted
+					}
+				`),
+			},
+			{
+				name: "hidden validator definitions",
+				src: heredoc.Doc(`
+					package rules
+					import "list"
+					_minOne: list.MinItems(1)
+					_sorted: list.IsSortedStrings()
+					#Cfg: {
+						tags: [...string] & _minOne & _sorted
+					}
+				`),
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				schema, err := extract.Source(t.Context(), "ref_validators.cue", tc.src)
+				if err != nil {
+					t.Fatalf("Source failed: %v", err)
+				}
+				cfg, ok := schema.Definitions["rules.#Cfg"].Shape.(ir.StructShape)
+				if !ok || len(cfg.Fields) != 1 {
+					t.Fatalf("unexpected #Cfg shape: %#v", schema.Definitions["rules.#Cfg"].Shape)
+				}
+				tagsList, ok := schema.Definitions[cfg.Fields[0].SchemaID].Shape.(ir.ListShape)
+				if !ok || tagsList.Rules == nil || tagsList.Rules.MinLen == nil || *tagsList.Rules.MinLen != 1 {
+					t.Fatalf("expected MinLen=1 from referenced validator, got %#v", schema.Definitions[cfg.Fields[0].SchemaID].Shape)
+				}
+				found := false
+				for _, diag := range schema.Diagnostics {
+					if diag.Code == "kyu.go.unsupported_constraint" {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Fatalf("expected kyu.go.unsupported_constraint warning for referenced validator, got %+v", schema.Diagnostics)
+				}
+			})
+		}
+	})
+
+	t.Run("keeps concrete list builtins like list.Repeat structural", func(t *testing.T) {
+		t.Parallel()
+		src := heredoc.Doc(`
+			package rules
+			import "list"
+			#Cfg: {
+				tags: [...string] & list.Repeat(["x"], 3) & list.MinItems(1)
+			}
+		`)
+		schema, err := extract.Source(t.Context(), "repeat_list.cue", src)
+		if err != nil {
+			t.Fatalf("Source failed: %v", err)
+		}
+		for _, diag := range schema.Diagnostics {
+			if diag.Code == "kyu.go.unsupported_constraint" {
+				t.Fatalf("unexpected unsupported_constraint diagnostic for concrete list.Repeat: %+v", diag)
+			}
+		}
+		cfg, ok := schema.Definitions["rules.#Cfg"].Shape.(ir.StructShape)
+		if !ok || len(cfg.Fields) != 1 {
+			t.Fatalf("unexpected #Cfg shape: %#v", schema.Definitions["rules.#Cfg"].Shape)
+		}
+		tup, ok := schema.Definitions[cfg.Fields[0].SchemaID].Shape.(ir.TupleShape)
+		if !ok || len(tup.Elements) != 3 {
+			t.Fatalf("expected 3-element TupleShape from list.Repeat, got %#v", schema.Definitions[cfg.Fields[0].SchemaID].Shape)
+		}
+	})
+
+	t.Run("deduplicates layered list reference DAG without exponential blowup", func(t *testing.T) {
+		t.Parallel()
+		var b strings.Builder
+		b.WriteString("package dag\nimport \"list\"\n#L0: [...string] & list.MinItems(1)\n")
+		for i := 1; i <= 24; i++ {
+			b.WriteString("#L")
+			b.WriteString(strconv.Itoa(i))
+			b.WriteString(": #L")
+			b.WriteString(strconv.Itoa(i - 1))
+			b.WriteString(" & #L")
+			b.WriteString(strconv.Itoa(i - 1))
+			b.WriteByte('\n')
+		}
+		b.WriteString("#Cfg: { tags: #L24 & list.MaxItems(5) }\n")
+
+		schema, err := extract.Source(t.Context(), "dag.cue", b.String())
+		if err != nil {
+			t.Fatalf("Source failed: %v", err)
+		}
+		cfg, ok := schema.Definitions["dag.#Cfg"].Shape.(ir.StructShape)
+		if !ok || len(cfg.Fields) != 1 {
+			t.Fatalf("unexpected #Cfg shape: %#v", schema.Definitions["dag.#Cfg"].Shape)
+		}
+		tagsList, ok := schema.Definitions[cfg.Fields[0].SchemaID].Shape.(ir.ListShape)
+		if !ok || tagsList.Rules == nil {
+			t.Fatalf("expected ListShape with rules, got %#v", schema.Definitions[cfg.Fields[0].SchemaID].Shape)
+		}
+		want := &ir.ListRules{
+			MinLen: new(uint64(1)),
+			MaxLen: new(uint64(5)),
+		}
+		if diff := cmp.Diff(want, tagsList.Rules); diff != "" {
+			t.Fatalf("merged DAG list rules mismatch (-want +got):\n%s", diff)
 		}
 	})
 }
