@@ -6,22 +6,12 @@ expression: "split_files.get(\"target.rs\").expect(\"target.rs\")"
 // Do not edit by hand.
 
 use core::fmt;
+use std::borrow;
 use std::error;
 use serde::{Deserialize, Serialize};
 use super::port::Port;
-/// Validated `TargetHost` (`!=""`).
-#[derive(
-    Clone,
-    Debug,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Serialize,
-    Deserialize,
-    schemars::JsonSchema
-)]
+/// Unmapped `CUE` rule: `=~"^[a-z0-9.-]+$" (regex requires validation = "garde")`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct TargetHost(String);
 /// Validation error for [`TargetHost`].
@@ -59,6 +49,17 @@ impl fmt::Display for TargetHostError {
     }
 }
 impl error::Error for TargetHostError {}
+impl schemars::JsonSchema for TargetHost {
+    fn schema_name() -> borrow::Cow<'static, str> {
+        borrow::Cow::Borrowed("TargetHost")
+    }
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let mut schema = <String as schemars::JsonSchema>::json_schema(generator);
+        let obj = schema.ensure_object();
+        obj.insert(String::from("minLength"), 1u64.into());
+        schema
+    }
+}
 /// Nested validated child struct.
 #[derive(
     Clone,
@@ -77,7 +78,7 @@ impl error::Error for TargetHostError {}
 #[bok(partial(derive(Clone, Debug, PartialEq, Eq)))]
 #[serde(deny_unknown_fields)]
 pub struct Target {
-    /// Unmapped `CUE` rule: `=~"^[a-z0-9.-]+$" (regex requires validation = "garde")`.
+    /// `host` field.
     pub host: TargetHost,
     /// `port` field.
     #[serde(default = "default_target_port")]

@@ -287,3 +287,39 @@ fn provenance_prunes_own_orphans_without_touching_sibling_targets() {
     assert!(shared_root.path().join("out/generated/alpha.rs").exists());
     assert!(shared_root.path().join("out/generated/beta.rs").exists());
 }
+
+#[rstest]
+fn standalone_custom_header_and_config_legacy_orphan_reconciliation() {
+    let shared = fixtures!("codegen_shared_dir");
+    let suite = suite!();
+    let custom_root = suite.scenario("codegen_custom_standalone").seed(&shared);
+    let custom_cfg = Config::default().with_header(vec![String::from("// @generated custom")]);
+
+    Generator::builder()
+        .root(custom_root.path())
+        .schema("schemas/alpha.cue")
+        .out_dir("out/generated")
+        .config(custom_cfg.clone())
+        .sync(Mode::Write)
+        .expect("alpha custom header write");
+    Generator::builder()
+        .root(custom_root.path())
+        .schema("schemas/beta.cue")
+        .out_dir("out/generated")
+        .config(custom_cfg)
+        .sync(Mode::Write)
+        .expect("beta custom header write must preserve alpha.rs");
+    assert!(custom_root.path().join("out/generated/alpha.rs").exists());
+    assert!(custom_root.path().join("out/generated/beta.rs").exists());
+
+    let cfg_tree = fixtures!("codegen_legacy_orphan");
+    let legacy_root = suite.scenario("codegen_legacy_orphan").seed(&cfg_tree);
+    let out_dir = legacy_root.path().join("src/generated");
+
+    sync_from_root(legacy_root.path(), Mode::Write)
+        .expect("config sync should prune legacy and removed-target orphans");
+    assert!(!out_dir.join("legacy_orphan.rs").exists());
+    assert!(!out_dir.join("removed_target.rs").exists());
+    assert!(out_dir.join("hand_written.rs").exists());
+    assert!(out_dir.join("service.rs").exists());
+}

@@ -8,7 +8,10 @@ use kyu_ir::{Definition, Scalar, Schema, SchemaId, Shape};
 use super::{
     NewtypeCopy, NewtypeInvariant, NewtypeMeta, effective_max, effective_min, int_type_limits,
 };
-use crate::rust_syntax::{TraitCaps, choose_int_name};
+use crate::{
+    preset::effective_float_bounds,
+    rust_syntax::{TraitCaps, choose_int_name},
+};
 
 /// Finds root newtypes across modules and marks ones used in sibling defaults.
 pub(crate) fn analyze_schema_newtypes(
@@ -35,35 +38,95 @@ pub(crate) fn analyze_schema_newtypes(
     let mut cross_defaults = BTreeSet::new();
     if config.emit_defaults {
         for (parent_id, parent_owner) in root_owners {
-            let Some(def) = schema.definition(parent_id) else {
-                continue;
-            };
-            collect_cross_defaults(def, parent_owner, &roots, root_owners, &mut cross_defaults);
+            let mut visited = BTreeSet::new();
+            collect_cross_defaults_in_module(
+                schema,
+                parent_id,
+                parent_owner,
+                &roots,
+                root_owners,
+                &mut visited,
+                &mut cross_defaults,
+            );
         }
     }
     (roots, cross_defaults)
 }
 
-fn collect_cross_defaults(
-    def: &Definition,
+fn collect_cross_defaults_in_module(
+    schema: &Schema,
+    def_id: &SchemaId,
     parent_owner: &str,
     roots: &BTreeMap<SchemaId, NewtypeMeta>,
     root_owners: &BTreeMap<SchemaId, String>,
+    visited: &mut BTreeSet<SchemaId>,
     out: &mut BTreeSet<SchemaId>,
 ) {
-    let Shape::Struct(ref st) = def.shape else {
+    if !visited.insert(def_id.clone()) {
+        return;
+    }
+    let Some(def) = schema.definition(def_id) else {
         return;
     };
-    for field in &st.fields {
-        if !field.optional
-            && field.default_literal.is_some()
-            && roots.contains_key(&field.schema_id)
-            && root_owners
-                .get(&field.schema_id)
-                .is_some_and(|target_owner| target_owner != parent_owner)
-        {
-            out.insert(field.schema_id.clone());
+
+    let children: Vec<SchemaId> = match &def.shape {
+        Shape::Struct(st) => {
+            for field in &st.fields {
+                if !field.optional
+                    && field.default_literal.is_some()
+                    && roots.contains_key(&field.schema_id)
+                    && root_owners
+                        .get(&field.schema_id)
+                        .is_some_and(|target_owner| target_owner != parent_owner)
+                {
+                    out.insert(field.schema_id.clone());
+                }
+            }
+            st.fields
+                .iter()
+                .map(|f| f.schema_id.clone())
+                .chain(st.patterns.iter().map(|p| p.entry_schema.clone()))
+                .collect()
         }
+        Shape::Disjunction(disj) => disj.branches.iter().map(|b| b.schema_id.clone()).collect(),
+        Shape::List(list) => vec![list.element.clone()],
+        Shape::Map(map) => vec![map.entry_schema.clone()],
+        Shape::Tuple(tuple) => tuple
+            .elements
+            .iter()
+            .cloned()
+            .chain(tuple.tail.iter().cloned())
+            .collect(),
+        Shape::Alias { target, newtype: _ }
+        | Shape::Ref { target }
+        | Shape::Constrained {
+            inner: target,
+            rules: _,
+        } => vec![target.clone()],
+        Shape::Primitive {
+            scalar: _,
+            numeric_bounds: _,
+            string_rules: _,
+        }
+        | Shape::Literal { literal: _ }
+        | Shape::Any => Vec::new(),
+    };
+
+    for child_id in children {
+        // Stay within `parent_owner`'s module: other roots are walked in their
+        // own owner pass.
+        if root_owners.contains_key(&child_id) {
+            continue;
+        }
+        collect_cross_defaults_in_module(
+            schema,
+            &child_id,
+            parent_owner,
+            roots,
+            root_owners,
+            visited,
+            out,
+        );
     }
 }
 
@@ -89,20 +152,9 @@ fn classify_validated_shape(
                     invariant: NewtypeInvariant::IntRange { min: lo, max: hi },
                 })
             } else {
-                let min = bounds.float_min.as_ref().and_then(|b| {
-                    b.limit
-                        .parse::<f64>()
-                        .ok()
-                        .filter(|v| v.is_finite())
-                        .map(|v| (v, b.edge))
-                });
-                let max = bounds.float_max.as_ref().and_then(|b| {
-                    b.limit
-                        .parse::<f64>()
-                        .ok()
-                        .filter(|v| v.is_finite())
-                        .map(|v| (v, b.edge))
-                });
+                let (min_lim, max_lim) = effective_float_bounds(def, bounds).ok()?;
+                let min = min_lim.map(|l| (l.limit, l.edge));
+                let max = max_lim.map(|l| (l.limit, l.edge));
                 (min.is_some() || max.is_some()).then_some(NewtypeMeta {
                     copy: NewtypeCopy::Copy,
                     invariant: NewtypeInvariant::FloatRange { min, max },

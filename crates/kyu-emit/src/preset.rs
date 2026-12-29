@@ -6,10 +6,10 @@ pub(crate) mod garde;
 pub(crate) mod newtype;
 pub(crate) mod schemars;
 
-use std::collections::BTreeSet;
+use std::{cmp::Ordering, collections::BTreeSet};
 
 use kyu_config::{Config, Preset, RustAttr, ValidationMode};
-use kyu_ir::Definition;
+use kyu_ir::{BoundEdge, Definition, NumericBounds};
 use proc_macro2::TokenStream;
 use quote::quote;
 
@@ -17,6 +17,105 @@ use crate::{
     EmitError,
     rust_syntax::{TraitCaps, UsedImport, parse_derive_path},
 };
+
+/// One merged lower or upper bound on a `float` or `number` scalar.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct FloatLimit {
+    /// Finite `f64` threshold.
+    pub(crate) limit: f64,
+    /// Inclusive or exclusive comparison edge.
+    pub(crate) edge: BoundEdge,
+    /// Canonical display text for diagnostics and docs.
+    pub(crate) display: String,
+}
+
+/// Merges `int_min`/`float_min` and `int_max`/`float_max` on `float` or
+/// `number` scalars, keeping the tighter bound on each side.
+pub(crate) fn effective_float_bounds(
+    def: &Definition,
+    bounds: &NumericBounds,
+) -> Result<(Option<FloatLimit>, Option<FloatLimit>), EmitError> {
+    let min_from_int = bounds
+        .int_min
+        .map(|b| parse_i128_float_limit(def, b.limit, b.edge))
+        .transpose()?;
+    let min_from_float = bounds
+        .float_min
+        .as_ref()
+        .map(|b| parse_str_float_limit(def, &b.limit, b.edge))
+        .transpose()?;
+    let min = pick_tighter_min(min_from_int, min_from_float);
+
+    let max_from_int = bounds
+        .int_max
+        .map(|b| parse_i128_float_limit(def, b.limit, b.edge))
+        .transpose()?;
+    let max_from_float = bounds
+        .float_max
+        .as_ref()
+        .map(|b| parse_str_float_limit(def, &b.limit, b.edge))
+        .transpose()?;
+    let max = pick_tighter_max(max_from_int, max_from_float);
+
+    Ok((min, max))
+}
+
+fn parse_i128_float_limit(
+    def: &Definition,
+    limit: i128,
+    edge: BoundEdge,
+) -> Result<FloatLimit, EmitError> {
+    let display = limit.to_string();
+    parse_str_float_limit(def, &display, edge)
+}
+
+fn parse_str_float_limit(
+    def: &Definition,
+    raw: &str,
+    edge: BoundEdge,
+) -> Result<FloatLimit, EmitError> {
+    let value = raw
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .ok_or_else(|| {
+            EmitError::unsupported_literal(
+                def,
+                format!("float bound `{raw}` is not a finite `f64`"),
+            )
+        })?;
+    Ok(FloatLimit {
+        limit: value,
+        edge,
+        display: raw.to_owned(),
+    })
+}
+
+fn pick_tighter_min(a: Option<FloatLimit>, b: Option<FloatLimit>) -> Option<FloatLimit> {
+    match (a, b) {
+        (Some(x), Some(y)) => match x.limit.total_cmp(&y.limit) {
+            Ordering::Greater => Some(x),
+            Ordering::Less => Some(y),
+            Ordering::Equal => Some(if matches!(x.edge, BoundEdge::Exclusive) { x } else { y }),
+        },
+        (Some(x), None) => Some(x),
+        (None, Some(y)) => Some(y),
+        (None, None) => None,
+    }
+}
+
+fn pick_tighter_max(a: Option<FloatLimit>, b: Option<FloatLimit>) -> Option<FloatLimit> {
+    match (a, b) {
+        (Some(x), Some(y)) => match x.limit.total_cmp(&y.limit) {
+            Ordering::Less => Some(x),
+            Ordering::Greater => Some(y),
+            Ordering::Equal => Some(if matches!(x.edge, BoundEdge::Exclusive) { x } else { y }),
+        },
+        (Some(x), None) => Some(x),
+        (None, Some(y)) => Some(y),
+        (None, None) => None,
+    }
+}
 
 /// Struct shape controlling which preset derives apply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -196,7 +295,7 @@ pub(crate) fn enum_derives(
     Ok(quote! { #[derive(#(#derives),*)] })
 }
 
-fn append_extra_derives(
+pub(crate) fn append_extra_derives(
     def: &Definition,
     def_attr: &RustAttr,
     pkg_attr: &RustAttr,

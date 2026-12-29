@@ -92,11 +92,11 @@ fn literal_to_json_macro_token(def: &Definition, lit: &Literal) -> Result<TokenS
         Literal::Bool { flag } => Ok(quote! { #flag }),
         Literal::Int { number } => match (i64::try_from(*number), u64::try_from(*number)) {
             (Ok(val), _) => {
-                let tok = ProcLiteral::i64_unsuffixed(val);
+                let tok = ProcLiteral::i64_suffixed(val);
                 Ok(quote! { #tok })
             }
             (Err(_), Ok(val)) => {
-                let tok = ProcLiteral::u64_unsuffixed(val);
+                let tok = ProcLiteral::u64_suffixed(val);
                 Ok(quote! { #tok })
             }
             (Err(_), Err(_)) => Err(EmitError::unsupported_literal(
@@ -106,7 +106,7 @@ fn literal_to_json_macro_token(def: &Definition, lit: &Literal) -> Result<TokenS
         },
         Literal::Uint { number } => match u64::try_from(*number) {
             Ok(val) => {
-                let tok = ProcLiteral::u64_unsuffixed(val);
+                let tok = ProcLiteral::u64_suffixed(val);
                 Ok(quote! { #tok })
             }
             Err(err) => Err(EmitError::unsupported_literal(

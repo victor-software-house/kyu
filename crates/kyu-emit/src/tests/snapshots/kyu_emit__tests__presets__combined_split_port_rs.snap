@@ -6,6 +6,7 @@ expression: "split_files.get(\"port.rs\").expect(\"port.rs\")"
 // Do not edit by hand.
 
 use core::fmt;
+use std::borrow;
 use std::error;
 use serde::{Deserialize, Serialize};
 /// Named constrained port type.
@@ -19,8 +20,7 @@ use serde::{Deserialize, Serialize};
     Ord,
     Hash,
     Serialize,
-    Deserialize,
-    schemars::JsonSchema
+    Deserialize
 )]
 #[serde(try_from = "u16", into = "u16")]
 pub struct Port(u16);
@@ -57,3 +57,15 @@ impl fmt::Display for PortError {
     }
 }
 impl error::Error for PortError {}
+impl schemars::JsonSchema for Port {
+    fn schema_name() -> borrow::Cow<'static, str> {
+        borrow::Cow::Borrowed("Port")
+    }
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let mut schema = <u16 as schemars::JsonSchema>::json_schema(generator);
+        let obj = schema.ensure_object();
+        obj.insert(String::from("minimum"), 1i64.into());
+        obj.insert(String::from("maximum"), 65535i64.into());
+        schema
+    }
+}

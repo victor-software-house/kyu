@@ -14,6 +14,7 @@ use rstest::{Context, rstest};
 use super::*;
 
 mod presets;
+mod presets_edges;
 
 fn read_fixture(scenario: &str, name: &str) -> String {
     let tree = fixtures!("schemas");

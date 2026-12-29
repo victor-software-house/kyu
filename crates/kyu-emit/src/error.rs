@@ -6,6 +6,7 @@ use thiserror::Error;
 
 /// Failure while emitting Rust 2024 code from a [`kyu_ir::Schema`].
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum EmitError {
     /// Generated tokens failed `syn::parse_file`.
     #[error("generated Rust syntax failed to parse")]

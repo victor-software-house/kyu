@@ -1,8 +1,9 @@
 name: Release
 
-# Runs verctl's reusable release workflow via workflow_dispatch until the
-# one-time local 0.0.0 bootstrap completes; add push on main afterwards.
+# Runs verctl's reusable release workflow on push to main and manual dispatch.
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 concurrency:

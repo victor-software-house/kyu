@@ -6,6 +6,7 @@ expression: emitted.source
 // Do not edit by hand.
 
 use core::fmt;
+use std::collections::HashSet;
 use std::error;
 use serde::{Deserialize, Serialize};
 /// Named constrained port type.
@@ -105,7 +106,7 @@ impl<'de> Deserialize<'de> for HttpStatus {
         }
     }
 }
-/// Validated `TargetHost` (`!=""`).
+/// Unmapped `CUE` rule: `=~"^[a-z0-9.-]+$" (regex requires validation = "garde")`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct TargetHost(String);
@@ -148,13 +149,13 @@ impl error::Error for TargetHostError {}
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Target {
-    /// Unmapped `CUE` rule: `=~"^[a-z0-9.-]+$" (regex requires validation = "garde")`.
+    /// `host` field.
     pub host: TargetHost,
     /// `port` field.
     #[serde(default = "default_target_port")]
     pub port: Port,
 }
-/// Validated `ListenerName` (`strings.MinRunes(2) & strings.MaxRunes(32)`).
+/// Unmapped `CUE` rule: `=~"^[a-z][a-z0-9-]*$" (regex requires validation = "garde")`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct ListenerName(String);
@@ -394,12 +395,10 @@ impl TryFrom<Vec<String>> for ListenerTags {
     type Error = ListenerTagsError;
     fn try_from(value: Vec<String>) -> Result<Self, Self::Error> {
         if (1..=8).contains(&value.len())
-            && value
-                .iter()
-                .enumerate()
-                .all(|(idx, item)| {
-                    value.get(..idx).is_some_and(|prefix| !prefix.contains(item))
-                })
+            && {
+                let mut seen = HashSet::with_capacity(value.len());
+                value.iter().all(|item| seen.insert(item))
+            }
         {
             Ok(Self(value))
         } else {
@@ -428,7 +427,7 @@ impl error::Error for ListenerTagsError {}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Listener {
-    /// Unmapped `CUE` rule: `=~"^[a-z][a-z0-9-]*$" (regex requires validation = "garde")`.
+    /// `name` field.
     pub name: ListenerName,
     /// `port` field.
     #[serde(default = "default_listener_port")]

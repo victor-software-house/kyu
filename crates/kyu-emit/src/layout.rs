@@ -99,6 +99,9 @@ pub(crate) fn render_module(
     if imports.contains(&UsedImport::BTreeMap) {
         use_stmts.push(quote! { use std::collections::BTreeMap; });
     }
+    if imports.contains(&UsedImport::HashSet) {
+        use_stmts.push(quote! { use std::collections::HashSet; });
+    }
     if imports.contains(&UsedImport::StdError) {
         use_stmts.push(quote! { use std::error; });
     }

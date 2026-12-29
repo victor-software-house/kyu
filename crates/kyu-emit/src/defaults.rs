@@ -1,11 +1,11 @@
 //! Default helper code for `kyu-emit`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kyu_config::{
     AttrScope, BytesRepr, Config, FieldIndirection, StringRepr, parse_rust_attributes,
 };
-use kyu_ir::{Definition, DisjunctionForm, Literal, Scalar, Schema, Shape, SourceSpan};
+use kyu_ir::{Definition, DisjunctionForm, Literal, Scalar, Schema, SchemaId, Shape, SourceSpan};
 use proc_macro2::{Ident, Literal as ProcLiteral, Span, TokenStream};
 use quote::quote;
 
@@ -14,7 +14,7 @@ use crate::{
     disjunction::{literal_enum::resolve_literal_enum_variants, resolve_string_enum_variants},
     fields::{FieldSerdeContext, resolve_default_target},
     naming::{allocate_unique_name, default_fn_name},
-    preset::newtype::{CrossModuleDefault, NewtypeInvariant},
+    preset::newtype::{CrossModuleDefault, NewtypeInvariant, NewtypeMeta},
     rust_syntax::UsedImport,
 };
 
@@ -43,6 +43,8 @@ pub(crate) struct DefaultTarget<'a> {
     pub(crate) newtype_inner_shape: Option<&'a Shape>,
     /// Invariant when the target is a synthesized validated newtype.
     pub(crate) validated_newtype: Option<&'a NewtypeInvariant>,
+    /// All validated newtypes known in the active schema.
+    pub(crate) validated_newtypes: &'a BTreeMap<SchemaId, NewtypeMeta>,
     /// Whether the validated newtype lives in a sibling generated module.
     pub(crate) cross_module_validated_newtype: CrossModuleDefault,
     /// Active codegen config.
@@ -116,10 +118,14 @@ fn emit_value_default(
         .or_else(|| target.resolved_def.map(|def| &def.shape));
 
     match (is_newtype, effective_shape) {
-        (true, Some(Shape::Disjunction(_))) => Err(EmitError::unsupported_literal(
-            target.field_ctx.parent,
-            r#"default literal on a newtype wrapping an enum or nullable alias requires `@rust(default = "fn")`"#,
-        )),
+        (true, Some(Shape::Disjunction(_)))
+            if !(matches!(literal, Literal::Null) && target.nullable()) =>
+        {
+            Err(EmitError::unsupported_literal(
+                target.field_ctx.parent,
+                r#"default literal on a newtype wrapping an enum or nullable alias requires `@rust(default = "fn")`"#,
+            ))
+        }
         (false, shape)
             if target.indirection().is_none() && is_trait_default(literal, shape, target) =>
         {
@@ -256,7 +262,9 @@ fn emit_nullable_alias_default(
             )
         })?;
     let (inner_def, inner_newtype) = resolve_default_target(schema, &branch.schema_id);
-    let inner_shape = if inner_newtype.is_some() {
+    let inner_is_validated = target.validated_newtypes.contains_key(&branch.schema_id)
+        || inner_def.is_some_and(|d| target.validated_newtypes.contains_key(&d.id));
+    let inner_shape = if inner_newtype.is_some() || inner_is_validated {
         return Err(EmitError::unsupported_literal(
             def,
             r#"default literal on a nullable alias wrapping a newtype requires `@rust(default = "fn")`"#,

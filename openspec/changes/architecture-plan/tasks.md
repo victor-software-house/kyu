@@ -43,10 +43,13 @@ Never compile Rust on macOS laptops.
 
 ## Phase 5: Pure-Rust emitter, `kyu::codegen`, and `0.0.0` bootstrap (`KYU-005`)
 
-- [ ] `KYU-005.1` Implement `kyu-emit` (`quote`, `syn 3`, `prettyplease`, plain `serde` preset) and `kyu::codegen` (`Generator::builder().root(repo_root())...sync(mode)` with zero `../..` paths).
+- [x] `KYU-005.1` Implement `kyu-emit` (`quote`, `syn 3`, `prettyplease`, plain `serde` preset) and `kyu::codegen` (`Generator::builder().root(repo_root())...sync(mode)` with zero `../..` paths).
   Verify: generated `.rs.snap` snapshots and `kyu::codegen` drift checks pass full workspace lints in CI.
-- [ ] `KYU-005.2` Run local token-authenticated `mise run release:bootstrap` once per implemented crate (`0.0.0`, `trustpub_only = true`, zero empty stubs), then cut `0.0.1-rc.1` through CI `OIDC` trusted publishing.
+  - 2026-12-29 UTC: Shipped `kyu-emit` and `kyu::codegen` in [PR #5][pr-5] (`09ed269`) with all workspace lints, feature checks, and snapshot tests green.
+- [x] `KYU-005.2` Run local token-authenticated `mise run release:bootstrap` once per implemented crate (`0.0.0`, `trustpub_only = true`, zero empty stubs), then cut `0.0.1-rc.1` through CI `OIDC` trusted publishing.
   Verify: crates.io lists each implemented crate with `trustpub_only = true` and `mise run check:registry` passes.
+  - 2026-12-29 UTC: Wired `verctl` `OIDC` release config in [PR #6][pr-6] (`d0fdf6a`) and bootstrapped all 9 crates at `0.0.0` with `trustpub_only = true` (`ver check registry trust` green).
+    Merged [PR #8][pr-8] (`bb67a96`) and published `0.0.1-rc.1` via pure `OIDC` in [release run `52505390223`][run-52505390223].
 
 ## Phase 6: `bok`, validation, and `schemars` presets (`KYU-006`)
 
@@ -74,3 +77,7 @@ Never compile Rust on macOS laptops.
 [pr-1]: https://github.com/victor-software-house/kyu/pull/1
 [pr-2]: https://github.com/victor-software-house/kyu/pull/2
 [pr-3]: https://github.com/victor-software-house/kyu/pull/3
+[pr-5]: https://github.com/victor-software-house/kyu/pull/5
+[pr-6]: https://github.com/victor-software-house/kyu/pull/6
+[pr-8]: https://github.com/victor-software-house/kyu/pull/8
+[run-52505390223]: https://github.com/victor-software-house/kyu/actions/runs/52505390223

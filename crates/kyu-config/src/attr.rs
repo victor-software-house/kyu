@@ -93,7 +93,7 @@ pub struct RustAttr {
     pub non_exhaustive: bool,
     /// Emit a distinct Rust newtype (`@rust(newtype)`).
     pub newtype: bool,
-    /// Omit a field from Rust codegen (`@rust(skip)`).
+    /// Omit a definition or field from Rust codegen (`@rust(skip)`).
     pub skip: bool,
     /// Replace field Rust type (`@rust(type = "url::Url")`).
     pub type_override: Option<String>,
@@ -193,7 +193,7 @@ fn apply_flag_entry(
             Ok(())
         }
         "skip" => {
-            require_scope(scope, key, &[AttrScope::Field], span)?;
+            require_scope(scope, key, &[AttrScope::Definition, AttrScope::Field], span)?;
             out.skip = true;
             Ok(())
         }

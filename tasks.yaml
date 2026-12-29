@@ -3,26 +3,8 @@ schema_version: 6
 style:
   timezone: "-03:00"
 prefix: KYU
-active: KYU-005
+active: KYU-006
 queue:
-  - id: KYU-005
-    title: Build pure-Rust emitter, kyu::codegen, and bootstrap 0.0.0 crates
-    scope: crates/kyu-emit, crates/kyu, crates/kyu-pure, crates.io
-    outcome: >-
-      kyu-emit generates deterministic, lint-clean Rust 2024 code via quote,
-      syn 3, and prettyplease with plain serde preset; kyu::codegen exposes
-      Generator::builder().root(repo_root())...sync(mode) with zero ../.. paths;
-      local token-authenticated release:bootstrap runs once per implemented
-      crate (skipping published crates) at 0.0.0 with trustpub_only enabled,
-      then CI OIDC cuts 0.0.1-rc.1.
-    blocked_by: []
-    acceptance:
-      - Snapshot outputs and kyu::codegen drift checks pass full workspace lints in CI
-      - Implemented crates publish at 0.0.0 with trustpub_only enabled and 0.0.1-rc.1 ships via OIDC
-    plan: openspec/changes/architecture-plan/proposal.md
-    notes:
-      - '2026-12-29 04:50, Includes 4 deferred PR #4 conjunction.rs follow-ups: stem recompute on rehome, resolved equal-ID nullability/default checks, speculative UnsupportedDynamic cache guard, and recursive disjunction default fitting without dangling synthetic IDs.'
-
   - id: KYU-006
     title: Add bok, garde, newtype, and schemars emitter presets
     scope: crates/kyu-emit, crates/kyu-emit/tests
@@ -30,8 +12,7 @@ queue:
       Composable presets emit bok EnumStr with single-source serde, Copy
       as_str(self), aliases, Builder, With, Getter, and Partial alongside
       garde, TryFrom newtype, and schemars derives on the 0.0.1-rc.* train.
-    blocked_by:
-      - KYU-005
+    blocked_by: []
     acceptance:
       - trybuild tests verify typestate Builder errors and strict attribute scoping
       - Generated bok code passes latest bok grammar and strict Clippy lints
@@ -76,6 +57,24 @@ queue:
     plan: openspec/changes/architecture-plan/proposal.md
 
 archive:
+  - id: KYU-005
+    title: Build pure-Rust emitter, kyu::codegen, and bootstrap 0.0.0 crates
+    scope: crates/kyu-emit, crates/kyu, crates/kyu-pure, crates.io
+    outcome: >-
+      kyu-emit generates deterministic, lint-clean Rust 2024 code via quote,
+      syn 3, and prettyplease with plain serde preset; kyu::codegen exposes
+      Generator::builder().root(repo_root())...sync(mode) with zero ../.. paths;
+      local token-authenticated release:bootstrap runs once per implemented
+      crate (skipping published crates) at 0.0.0 with trustpub_only enabled,
+      then CI OIDC cuts 0.0.1-rc.1.
+    plan: openspec/changes/architecture-plan/proposal.md
+    notes:
+      - '2026-12-29 04:50, Includes 4 deferred PR #4 conjunction.rs follow-ups: stem recompute on rehome, resolved equal-ID nullability/default checks, speculative UnsupportedDynamic cache guard, and recursive disjunction default fitting without dangling synthetic IDs.'
+    completed: 2026-12-29T08:00:50
+    evidence:
+      - 'PR #5 (09ed269), PR #6 (d0fdf6a), bootstrapped all 9 crates at 0.0.0 with trustpub_only=true, published v0.0.1-rc.1 via OIDC (PR #8, bb67a96)'
+    disposition: completed
+
   - id: KYU-004
     title: Build kyu-pure and opt-in source-built kyu-go frontends
     scope: crates/kyu-pure, crates/kyu-go, crates/kyu-extract, crates/kyu-config

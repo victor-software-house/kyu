@@ -15,6 +15,7 @@ use quote::quote;
 
 use crate::{
     EmitError,
+    cycles::CycleSet,
     fields::resolve_default_target,
     naming::split_words,
     preset::newtype::NewtypeCopy,
@@ -95,6 +96,7 @@ pub(crate) fn analyze_schema(
     schema: &Schema,
     config: &Config,
     pkg_attr: &RustAttr,
+    cycles: &CycleSet,
 ) -> BokSchemaPlan {
     let mut emitted_structs = BTreeSet::new();
     for (id, def) in &schema.definitions {
@@ -120,7 +122,7 @@ pub(crate) fn analyze_schema(
             let Shape::Struct(ref st) = def.shape else {
                 continue;
             };
-            if struct_is_all_defaulted(schema, st, config, pkg_attr, &all_defaulted) {
+            if struct_is_all_defaulted(schema, id, st, config, pkg_attr, cycles, &all_defaulted) {
                 all_defaulted.insert(id.clone());
                 changed = true;
             }
@@ -177,6 +179,18 @@ enum DirectBool {
 enum NestedDefault {
     AllDefaulted,
     Required,
+}
+
+#[derive(Clone, Copy)]
+enum ExplicitNewtype {
+    Yes,
+    No,
+}
+
+#[derive(Clone, Copy)]
+enum EffectiveIndirection {
+    Boxed,
+    Direct,
 }
 
 /// Resolves `#[bok(...)]` clauses for a single struct field and reports any
@@ -278,12 +292,15 @@ pub(crate) fn plan_struct_field(
         clauses.push(quote! { bool_param });
     }
 
+    let explicit_newtype =
+        if newtype_inner.is_some() { ExplicitNewtype::Yes } else { ExplicitNewtype::No };
     let default = classify_field_default(
         config,
         input,
         direct_bool,
         bool_mode,
         nested_default,
+        explicit_newtype,
         resolved_def,
     )?;
 
@@ -462,6 +479,7 @@ fn classify_field_default(
     direct_bool: DirectBool,
     bool_mode: BoolMode,
     nested_default: NestedDefault,
+    explicit_newtype: ExplicitNewtype,
     resolved_def: Option<&Definition>,
 ) -> Result<BokFieldDefault, EmitError> {
     let field = input.field;
@@ -507,9 +525,13 @@ fn classify_field_default(
             Some(Literal::Bool { flag: true }) => BokFieldDefault::Expr(quote! { true }),
             _ => BokFieldDefault::Implicit,
         },
-        (false, false, _, _, true) => {
-            classify_required_field_default(config, input, nested_default, resolved_def)
-        }
+        (false, false, _, _, true) => classify_required_field_default(
+            config,
+            input,
+            nested_default,
+            explicit_newtype,
+            resolved_def,
+        ),
         (false, false, _, _, false) => BokFieldDefault::Required,
     };
     Ok(result)
@@ -519,12 +541,16 @@ fn classify_required_field_default(
     config: &Config,
     input: &BokFieldInput<'_>,
     nested_default: NestedDefault,
+    explicit_newtype: ExplicitNewtype,
     resolved_def: Option<&Definition>,
 ) -> BokFieldDefault {
     if let Some(ref lit) = input.field.default_literal {
         let from_literal = if input.is_trait_default {
             Some(BokFieldDefault::BareDefault)
-        } else if input.indirection.is_none() && input.validated_newtype.is_none() {
+        } else if input.indirection.is_none()
+            && input.validated_newtype.is_none()
+            && matches!(explicit_newtype, ExplicitNewtype::No)
+        {
             inline_scalar_default_expr(lit, resolved_def, config)
                 .or_else(|| input.default_expr.clone())
                 .map(BokFieldDefault::Expr)
@@ -535,7 +561,9 @@ fn classify_required_field_default(
             return default;
         }
     }
-    if input.target_enum_has_default || matches!(nested_default, NestedDefault::AllDefaulted) {
+    if (input.target_enum_has_default && input.field_attr.type_override.is_none())
+        || matches!(nested_default, NestedDefault::AllDefaulted)
+    {
         BokFieldDefault::BareDefault
     } else {
         BokFieldDefault::Required
@@ -544,9 +572,11 @@ fn classify_required_field_default(
 
 fn struct_is_all_defaulted(
     schema: &Schema,
+    parent_id: &SchemaId,
     st: &StructShape,
     config: &Config,
     pkg_attr: &RustAttr,
+    cycles: &CycleSet,
     all_defaulted: &BTreeSet<SchemaId>,
 ) -> bool {
     st.fields.iter().all(|field| {
@@ -561,9 +591,16 @@ fn struct_is_all_defaulted(
             (false, false) => {
                 let (resolved_def, newtype_inner) =
                     resolve_default_target(schema, &field.schema_id);
+                let indirection = if field_attr.indirection.is_some()
+                    || cycles.is_cyclic_edge(parent_id, &field.schema_id)
+                {
+                    EffectiveIndirection::Boxed
+                } else {
+                    EffectiveIndirection::Direct
+                };
                 let bool_mode = effective_bool_mode(&field_attr, pkg_attr, config);
                 let is_flag_bool = field_attr.type_override.is_none()
-                    && field_attr.indirection.is_none()
+                    && matches!(indirection, EffectiveIndirection::Direct)
                     && newtype_inner.is_none()
                     && matches!(bool_mode, BoolMode::Flag)
                     && matches!(
@@ -577,7 +614,12 @@ fn struct_is_all_defaulted(
                 is_flag_bool
                     || (config.emit_defaults
                         && (field.default_literal.is_some()
-                            || target_supplies_default(resolved_def, &field_attr, all_defaulted)))
+                            || target_supplies_default(
+                                resolved_def,
+                                &field_attr,
+                                indirection,
+                                all_defaulted,
+                            )))
             }
         }
     })
@@ -586,11 +628,15 @@ fn struct_is_all_defaulted(
 fn target_supplies_default(
     resolved_def: Option<&Definition>,
     field_attr: &RustAttr,
+    indirection: EffectiveIndirection,
     all_defaulted: &BTreeSet<SchemaId>,
 ) -> bool {
     let Some(target_def) = resolved_def else {
         return false;
     };
+    if field_attr.type_override.is_some() {
+        return false;
+    }
     match &target_def.shape {
         Shape::Disjunction(disj) => {
             matches!(
@@ -599,8 +645,7 @@ fn target_supplies_default(
             ) && disj.branches.iter().any(|b| b.is_default)
         }
         Shape::Struct(_) => {
-            field_attr.type_override.is_none()
-                && field_attr.indirection.is_none()
+            matches!(indirection, EffectiveIndirection::Direct)
                 && all_defaulted.contains(&target_def.id)
         }
         Shape::Primitive {

@@ -11,7 +11,10 @@ use kyu_ir::{
 use proc_macro2::{Literal as ProcLiteral, TokenStream};
 use quote::quote;
 
-use crate::{EmitError, fields::resolve_default_target, rust_syntax::choose_int_name};
+use crate::{
+    EmitError, fields::resolve_default_target, preset::effective_float_bounds,
+    rust_syntax::choose_int_name,
+};
 
 /// Returns `true` when `def` derives `garde::Validate`.
 #[must_use]
@@ -57,17 +60,50 @@ pub(crate) fn field_garde_attr(
     target_garde_attr(schema, config, &field.schema_id, unmapped_rules)
 }
 
+/// Builds the `#[garde(...)]` attribute for the inner field of an
+/// `@rust(newtype)` tuple struct.
+pub(crate) fn newtype_inner_garde_attr(
+    schema: &Schema,
+    config: &Config,
+    def: &Definition,
+    inner_id: Option<&SchemaId>,
+    unmapped_rules: &mut Vec<ConstraintRule>,
+) -> Result<TokenStream, EmitError> {
+    let Some(target_id) = inner_id else {
+        return Ok(quote! { #[garde(skip)] });
+    };
+    if target_id == &def.id {
+        let mut rules = Vec::new();
+        let mut visited = BTreeSet::new();
+        visited.insert(def.id.clone());
+        collect_def_rules(
+            schema,
+            config,
+            def,
+            &mut rules,
+            unmapped_rules,
+            &mut visited,
+        )?;
+        Ok(render_garde_attr(&rules))
+    } else {
+        target_garde_attr(schema, config, target_id, unmapped_rules)
+    }
+}
+
 /// Builds the `#[garde(...)]` attribute for a flattened open/pattern map field.
-#[must_use]
 pub(crate) fn extra_field_garde_attr(
     schema: &Schema,
+    config: &Config,
     entry_schema: Option<&SchemaId>,
-) -> TokenStream {
-    if entry_schema.is_some_and(|id| target_needs_dive(schema, id)) {
-        quote! { #[garde(dive)] }
-    } else {
-        quote! { #[garde(skip)] }
-    }
+    unmapped_rules: &mut Vec<ConstraintRule>,
+) -> Result<TokenStream, EmitError> {
+    let Some(id) = entry_schema else {
+        return Ok(quote! { #[garde(skip)] });
+    };
+    let mut rules = Vec::new();
+    let mut visited = BTreeSet::new();
+    push_map_value_rule(schema, config, id, &mut rules, unmapped_rules, &mut visited)?;
+    Ok(render_garde_attr(&rules))
 }
 
 /// Builds `#[garde(...)]` for an enum variant or field targeting `schema_id`.
@@ -77,13 +113,57 @@ pub(crate) fn target_garde_attr(
     schema_id: &SchemaId,
     unmapped_rules: &mut Vec<ConstraintRule>,
 ) -> Result<TokenStream, EmitError> {
-    let def = match resolve_default_target(schema, schema_id) {
-        (_, Some(_)) => return Ok(quote! { #[garde(dive)] }),
-        (Some(def), None) => def,
-        (None, None) => return Ok(quote! { #[garde(skip)] }),
-    };
-
     let mut rules = Vec::new();
+    let mut visited = BTreeSet::new();
+    collect_target_rules(
+        schema,
+        config,
+        schema_id,
+        &mut rules,
+        unmapped_rules,
+        &mut visited,
+    )?;
+    Ok(render_garde_attr(&rules))
+}
+
+fn render_garde_attr(rules: &[TokenStream]) -> TokenStream {
+    if rules.is_empty() {
+        quote! { #[garde(skip)] }
+    } else {
+        quote! { #[garde(#(#rules),*)] }
+    }
+}
+
+fn collect_target_rules(
+    schema: &Schema,
+    config: &Config,
+    schema_id: &SchemaId,
+    rules: &mut Vec<TokenStream>,
+    unmapped_rules: &mut Vec<ConstraintRule>,
+    visited: &mut BTreeSet<SchemaId>,
+) -> Result<(), EmitError> {
+    if !visited.insert(schema_id.clone()) {
+        return Ok(());
+    }
+    let def = match resolve_default_target(schema, schema_id) {
+        (_, Some(_)) => {
+            rules.push(quote! { dive });
+            return Ok(());
+        }
+        (Some(def), None) => def,
+        (None, None) => return Ok(()),
+    };
+    collect_def_rules(schema, config, def, rules, unmapped_rules, visited)
+}
+
+fn collect_def_rules(
+    schema: &Schema,
+    config: &Config,
+    def: &Definition,
+    rules: &mut Vec<TokenStream>,
+    unmapped_rules: &mut Vec<ConstraintRule>,
+    visited: &mut BTreeSet<SchemaId>,
+) -> Result<(), EmitError> {
     match &def.shape {
         Shape::Primitive {
             scalar,
@@ -91,22 +171,32 @@ pub(crate) fn target_garde_attr(
             string_rules,
         } => {
             if let Some(bounds) = numeric_bounds {
-                push_numeric_rules(def, *scalar, bounds, config, &mut rules, unmapped_rules)?;
+                push_numeric_rules(def, *scalar, bounds, config, rules, unmapped_rules)?;
             }
             if let Some(str_rules) = string_rules {
-                push_string_rules(str_rules, &mut rules, unmapped_rules);
+                push_string_rules(str_rules, rules, unmapped_rules);
             }
         }
         Shape::List(list) => {
-            push_list_rules(&list.rules, &mut rules, unmapped_rules);
-            if target_needs_dive(schema, &list.element) {
-                rules.push(quote! { dive });
-            }
+            push_list_rules(&list.rules, rules, unmapped_rules);
+            push_list_inner_rule(
+                schema,
+                config,
+                &list.element,
+                rules,
+                unmapped_rules,
+                visited,
+            )?;
         }
         Shape::Map(map) => {
-            if target_needs_dive(schema, &map.entry_schema) {
-                rules.push(quote! { dive });
-            }
+            push_map_value_rule(
+                schema,
+                config,
+                &map.entry_schema,
+                rules,
+                unmapped_rules,
+                visited,
+            )?;
         }
         Shape::Struct(_) => rules.push(quote! { dive }),
         Shape::Disjunction(disj) => match disj.form {
@@ -114,13 +204,19 @@ pub(crate) fn target_garde_attr(
                 rules.push(quote! { dive });
             }
             DisjunctionForm::Nullable => {
-                let inner_dive = disj
+                if let Some(branch) = disj
                     .branches
                     .iter()
                     .find(|b| !matches!(b.literal, Some(kyu_ir::Literal::Null)))
-                    .is_some_and(|b| target_needs_dive(schema, &b.schema_id));
-                if inner_dive {
-                    rules.push(quote! { dive });
+                {
+                    collect_target_rules(
+                        schema,
+                        config,
+                        &branch.schema_id,
+                        rules,
+                        unmapped_rules,
+                        visited,
+                    )?;
                 }
             }
             DisjunctionForm::StringEnum | DisjunctionForm::LiteralEnum => {}
@@ -135,12 +231,71 @@ pub(crate) fn target_garde_attr(
         | Shape::Any
         | Shape::Constrained { inner: _, rules: _ } => {}
     }
+    Ok(())
+}
 
-    if rules.is_empty() {
-        Ok(quote! { #[garde(skip)] })
-    } else {
-        Ok(quote! { #[garde(#(#rules),*)] })
+fn push_list_inner_rule(
+    schema: &Schema,
+    config: &Config,
+    element_id: &SchemaId,
+    rules: &mut Vec<TokenStream>,
+    unmapped_rules: &mut Vec<ConstraintRule>,
+    visited: &mut BTreeSet<SchemaId>,
+) -> Result<(), EmitError> {
+    if target_needs_dive(schema, element_id) {
+        rules.push(quote! { dive });
+        return Ok(());
     }
+    let mut inner_rules = Vec::new();
+    collect_target_rules(
+        schema,
+        config,
+        element_id,
+        &mut inner_rules,
+        unmapped_rules,
+        visited,
+    )?;
+    if !inner_rules.is_empty() {
+        rules.push(quote! { inner(#(#inner_rules),*) });
+    }
+    Ok(())
+}
+
+fn push_map_value_rule(
+    schema: &Schema,
+    config: &Config,
+    entry_id: &SchemaId,
+    rules: &mut Vec<TokenStream>,
+    unmapped_rules: &mut Vec<ConstraintRule>,
+    visited: &mut BTreeSet<SchemaId>,
+) -> Result<(), EmitError> {
+    if target_needs_dive(schema, entry_id) {
+        rules.push(quote! { dive });
+        return Ok(());
+    }
+    let mut val_rules = Vec::new();
+    collect_target_rules(
+        schema,
+        config,
+        entry_id,
+        &mut val_rules,
+        unmapped_rules,
+        visited,
+    )?;
+    if !val_rules.is_empty() {
+        // `garde` does not implement `Inner` for `BTreeMap`, so report
+        // primitive map-value rules through `unsupported_rule` instead of
+        // dropping them.
+        let summary = val_rules
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        unmapped_rules.push(ConstraintRule::RawExpr {
+            expr: format!("map value: {summary}"),
+        });
+    }
+    Ok(())
 }
 
 /// Returns `true` when `schema_id` resolves to a type that derives
@@ -222,26 +377,27 @@ fn push_numeric_rules(
         return Ok(());
     }
 
+    let (float_min, float_max) = effective_float_bounds(def, bounds)?;
     let mut range_parts = Vec::new();
-    if let Some(ref bound) = bounds.float_min {
+    if let Some(bound) = float_min {
         match bound.edge {
             BoundEdge::Inclusive => {
-                let lit = parse_finite_f64_lit(def, &bound.limit)?;
+                let lit = ProcLiteral::f64_unsuffixed(bound.limit);
                 range_parts.push(quote! { min = #lit });
             }
             BoundEdge::Exclusive => unmapped.push(ConstraintRule::RawExpr {
-                expr: format!(">{}", bound.limit),
+                expr: format!(">{}", bound.display),
             }),
         }
     }
-    if let Some(ref bound) = bounds.float_max {
+    if let Some(bound) = float_max {
         match bound.edge {
             BoundEdge::Inclusive => {
-                let lit = parse_finite_f64_lit(def, &bound.limit)?;
+                let lit = ProcLiteral::f64_unsuffixed(bound.limit);
                 range_parts.push(quote! { max = #lit });
             }
             BoundEdge::Exclusive => unmapped.push(ConstraintRule::RawExpr {
-                expr: format!("<{}", bound.limit),
+                expr: format!("<{}", bound.display),
             }),
         }
     }
@@ -327,19 +483,4 @@ fn typed_int_expr(value: i128, ty_name: &str) -> Result<TokenStream, EmitError> 
     let expr: syn::Expr =
         syn::parse_str(&raw).map_err(|source| EmitError::InvalidSyntax { source })?;
     Ok(quote! { #expr })
-}
-
-fn parse_finite_f64_lit(def: &Definition, decimal: &str) -> Result<TokenStream, EmitError> {
-    let val = decimal
-        .parse::<f64>()
-        .ok()
-        .filter(|v| v.is_finite())
-        .ok_or_else(|| {
-            EmitError::unsupported_literal(
-                def,
-                format!("float bound `{decimal}` is not a finite `f64`"),
-            )
-        })?;
-    let lit = ProcLiteral::f64_unsuffixed(val);
-    Ok(quote! { #lit })
 }

@@ -7,6 +7,7 @@ expression: emitted.source
 
 use core::fmt;
 use std::borrow;
+use std::collections::HashSet;
 use std::error;
 use serde::{Deserialize, Serialize};
 /// Named constrained port type.
@@ -20,8 +21,7 @@ use serde::{Deserialize, Serialize};
     Ord,
     Hash,
     Serialize,
-    Deserialize,
-    schemars::JsonSchema
+    Deserialize
 )]
 #[serde(try_from = "u16", into = "u16")]
 pub struct Port(u16);
@@ -54,6 +54,18 @@ impl fmt::Display for PortError {
     }
 }
 impl error::Error for PortError {}
+impl schemars::JsonSchema for Port {
+    fn schema_name() -> borrow::Cow<'static, str> {
+        borrow::Cow::Borrowed("Port")
+    }
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let mut schema = <u16 as schemars::JsonSchema>::json_schema(generator);
+        let obj = schema.ensure_object();
+        obj.insert(String::from("minimum"), 1i64.into());
+        obj.insert(String::from("maximum"), 65535i64.into());
+        schema
+    }
+}
 /// Unit enum (skipped by garde).
 #[derive(
     Clone,
@@ -123,22 +135,11 @@ impl schemars::JsonSchema for HttpStatus {
         borrow::Cow::Borrowed("HttpStatus")
     }
     fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        schemars::json_schema!({ "enum" : [200, 404, 500] })
+        schemars::json_schema!({ "enum" : [200i64, 404i64, 500i64] })
     }
 }
-/// Validated `TargetHost` (`!=""`).
-#[derive(
-    Clone,
-    Debug,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Serialize,
-    Deserialize,
-    schemars::JsonSchema
-)]
+/// Unmapped `CUE` rule: `=~"^[a-z0-9.-]+$" (regex requires validation = "garde")`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct TargetHost(String);
 /// Validation error for [`TargetHost`].
@@ -176,6 +177,17 @@ impl fmt::Display for TargetHostError {
     }
 }
 impl error::Error for TargetHostError {}
+impl schemars::JsonSchema for TargetHost {
+    fn schema_name() -> borrow::Cow<'static, str> {
+        borrow::Cow::Borrowed("TargetHost")
+    }
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let mut schema = <String as schemars::JsonSchema>::json_schema(generator);
+        let obj = schema.ensure_object();
+        obj.insert(String::from("minLength"), 1u64.into());
+        schema
+    }
+}
 /// Nested validated child struct.
 #[derive(
     Clone,
@@ -194,26 +206,15 @@ impl error::Error for TargetHostError {}
 #[bok(partial(derive(Clone, Debug, PartialEq, Eq)))]
 #[serde(deny_unknown_fields)]
 pub struct Target {
-    /// Unmapped `CUE` rule: `=~"^[a-z0-9.-]+$" (regex requires validation = "garde")`.
+    /// `host` field.
     pub host: TargetHost,
     /// `port` field.
     #[serde(default = "default_target_port")]
     #[bok(default = Port(8080), copy)]
     pub port: Port,
 }
-/// Validated `ListenerName` (`strings.MinRunes(2) & strings.MaxRunes(32)`).
-#[derive(
-    Clone,
-    Debug,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Serialize,
-    Deserialize,
-    schemars::JsonSchema
-)]
+/// Unmapped `CUE` rule: `=~"^[a-z][a-z0-9-]*$" (regex requires validation = "garde")`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct ListenerName(String);
 /// Validation error for [`ListenerName`].
@@ -259,6 +260,18 @@ impl fmt::Display for ListenerNameError {
     }
 }
 impl error::Error for ListenerNameError {}
+impl schemars::JsonSchema for ListenerName {
+    fn schema_name() -> borrow::Cow<'static, str> {
+        borrow::Cow::Borrowed("ListenerName")
+    }
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let mut schema = <String as schemars::JsonSchema>::json_schema(generator);
+        let obj = schema.ensure_object();
+        obj.insert(String::from("minLength"), 2u64.into());
+        obj.insert(String::from("maxLength"), 32u64.into());
+        schema
+    }
+}
 /// Validated `ListenerPort` (`>=1 & <=65535`).
 #[derive(
     Clone,
@@ -270,8 +283,7 @@ impl error::Error for ListenerNameError {}
     Ord,
     Hash,
     Serialize,
-    Deserialize,
-    schemars::JsonSchema
+    Deserialize
 )]
 #[serde(try_from = "u16", into = "u16")]
 pub struct ListenerPort(u16);
@@ -304,6 +316,18 @@ impl fmt::Display for ListenerPortError {
     }
 }
 impl error::Error for ListenerPortError {}
+impl schemars::JsonSchema for ListenerPort {
+    fn schema_name() -> borrow::Cow<'static, str> {
+        borrow::Cow::Borrowed("ListenerPort")
+    }
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let mut schema = <u16 as schemars::JsonSchema>::json_schema(generator);
+        let obj = schema.ensure_object();
+        obj.insert(String::from("minimum"), 1i64.into());
+        obj.insert(String::from("maximum"), 65535i64.into());
+        schema
+    }
+}
 /// Validated `ListenerRetries` (`>=1 & <=9`).
 #[derive(
     Clone,
@@ -315,8 +339,7 @@ impl error::Error for ListenerPortError {}
     Ord,
     Hash,
     Serialize,
-    Deserialize,
-    schemars::JsonSchema
+    Deserialize
 )]
 #[serde(try_from = "u8", into = "u8")]
 pub struct ListenerRetries(u8);
@@ -353,17 +376,20 @@ impl fmt::Display for ListenerRetriesError {
     }
 }
 impl error::Error for ListenerRetriesError {}
+impl schemars::JsonSchema for ListenerRetries {
+    fn schema_name() -> borrow::Cow<'static, str> {
+        borrow::Cow::Borrowed("ListenerRetries")
+    }
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let mut schema = <u8 as schemars::JsonSchema>::json_schema(generator);
+        let obj = schema.ensure_object();
+        obj.insert(String::from("minimum"), 1i64.into());
+        obj.insert(String::from("maximum"), 9i64.into());
+        schema
+    }
+}
 /// Validated `ListenerRatio` (`>=0.0 & <=1.0`).
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    PartialEq,
-    PartialOrd,
-    Serialize,
-    Deserialize,
-    schemars::JsonSchema
-)]
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(try_from = "f64", into = "f64")]
 pub struct ListenerRatio(f64);
 /// Validation error for [`ListenerRatio`].
@@ -399,19 +425,20 @@ impl fmt::Display for ListenerRatioError {
     }
 }
 impl error::Error for ListenerRatioError {}
+impl schemars::JsonSchema for ListenerRatio {
+    fn schema_name() -> borrow::Cow<'static, str> {
+        borrow::Cow::Borrowed("ListenerRatio")
+    }
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let mut schema = <f64 as schemars::JsonSchema>::json_schema(generator);
+        let obj = schema.ensure_object();
+        obj.insert(String::from("minimum"), 0f64.into());
+        obj.insert(String::from("maximum"), 1f64.into());
+        schema
+    }
+}
 /// Validated `ListenerNote` (`!=""`).
-#[derive(
-    Clone,
-    Debug,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Serialize,
-    Deserialize,
-    schemars::JsonSchema
-)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct ListenerNote(String);
 /// Validation error for [`ListenerNote`].
@@ -449,17 +476,19 @@ impl fmt::Display for ListenerNoteError {
     }
 }
 impl error::Error for ListenerNoteError {}
+impl schemars::JsonSchema for ListenerNote {
+    fn schema_name() -> borrow::Cow<'static, str> {
+        borrow::Cow::Borrowed("ListenerNote")
+    }
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let mut schema = <String as schemars::JsonSchema>::json_schema(generator);
+        let obj = schema.ensure_object();
+        obj.insert(String::from("minLength"), 1u64.into());
+        schema
+    }
+}
 /// Validated `ListenerTags` (`list.MinItems(1) & list.MaxItems(8) & list.UniqueItems()`).
-#[derive(
-    Clone,
-    Debug,
-    PartialEq,
-    Eq,
-    Hash,
-    Serialize,
-    Deserialize,
-    schemars::JsonSchema
-)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "Vec<String>", into = "Vec<String>")]
 pub struct ListenerTags(Vec<String>);
 /// Validation error for [`ListenerTags`].
@@ -483,12 +512,10 @@ impl TryFrom<Vec<String>> for ListenerTags {
     type Error = ListenerTagsError;
     fn try_from(value: Vec<String>) -> Result<Self, Self::Error> {
         if (1..=8).contains(&value.len())
-            && value
-                .iter()
-                .enumerate()
-                .all(|(idx, item)| {
-                    value.get(..idx).is_some_and(|prefix| !prefix.contains(item))
-                })
+            && {
+                let mut seen = HashSet::with_capacity(value.len());
+                value.iter().all(|item| seen.insert(item))
+            }
         {
             Ok(Self(value))
         } else {
@@ -513,6 +540,19 @@ impl fmt::Display for ListenerTagsError {
     }
 }
 impl error::Error for ListenerTagsError {}
+impl schemars::JsonSchema for ListenerTags {
+    fn schema_name() -> borrow::Cow<'static, str> {
+        borrow::Cow::Borrowed("ListenerTags")
+    }
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let mut schema = <Vec<String> as schemars::JsonSchema>::json_schema(generator);
+        let obj = schema.ensure_object();
+        obj.insert(String::from("minItems"), 1u64.into());
+        obj.insert(String::from("maxItems"), 8u64.into());
+        obj.insert(String::from("uniqueItems"), true.into());
+        schema
+    }
+}
 /// Root configuration exercising numeric, float, string, and list rules.
 #[derive(
     Clone,
@@ -529,7 +569,7 @@ impl error::Error for ListenerTagsError {}
 #[bok(partial(derive(Clone, Debug, PartialEq)))]
 #[serde(deny_unknown_fields)]
 pub struct Listener {
-    /// Unmapped `CUE` rule: `=~"^[a-z][a-z0-9-]*$" (regex requires validation = "garde")`.
+    /// `name` field.
     pub name: ListenerName,
     /// `port` field.
     #[serde(default = "default_listener_port")]

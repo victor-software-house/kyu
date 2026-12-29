@@ -17,12 +17,12 @@ use crate::{
     cycles::CycleSet,
     fields::FieldPosition,
     layout::{partition_roots, render_mod_index, render_module},
-    naming::make_type_ident,
+    naming::{allocate_unique_name, make_type_ident},
     preset::{
         self, EnumDefault, EnumDeriveMode, StructLayout,
         bok::{self, BokFieldPlan, BokSchemaPlan, DefaultHoist},
         garde, is_bok, is_garde, is_newtype_validation,
-        newtype::{self, CrossModuleDefault, NewtypeMeta},
+        newtype::{self, CrossModuleDefault, NewtypeEmitContext, NewtypeMeta},
     },
     rust_syntax::{
         ModuleScope, TraitCaps, UsedImport, compute_trait_caps, deprecated_attr_tokens,
@@ -42,6 +42,7 @@ pub(super) const RESERVED_TYPE_NAMES: &[&str] = &[
     "Eq",
     "Err",
     "Hash",
+    "HashSet",
     "JsonValue",
     "None",
     "Ok",
@@ -60,7 +61,7 @@ pub(crate) fn emit_all(schema: &Schema, config: &Config) -> Result<EmitOutput, E
     let cycles = CycleSet::analyze(schema, config.recursive)?;
     let trait_caps = compute_trait_caps(schema, config);
     let pkg_attr = parse_package_attrs(schema)?;
-    let bok_plan = is_bok(config).then(|| bok::analyze_schema(schema, config, &pkg_attr));
+    let bok_plan = is_bok(config).then(|| bok::analyze_schema(schema, config, &pkg_attr, &cycles));
     let (type_names, initial_used) = preassign_root_names(schema)?;
     let mut diagnostics = Vec::new();
 
@@ -300,17 +301,13 @@ impl ModuleEmitter<'_> {
             | Shape::Map(_)
             | Shape::Ref { target: _ }
             | Shape::Any => {
+                let mut notes = rule_notes;
                 if is_newtype_validation(self.config)
-                    && self.try_emit_named_validated_newtype(
-                        def,
-                        type_name,
-                        def_attr,
-                        &rule_notes,
-                    )?
+                    && self
+                        .try_emit_named_validated_newtype(def, type_name, def_attr, &mut notes)?
                 {
                     return Ok(());
                 }
-                let mut notes = rule_notes;
                 let inner_ty = self.shape_to_type_expr(
                     &def.id,
                     &def.shape,
@@ -327,13 +324,35 @@ impl ModuleEmitter<'_> {
         Ok(())
     }
 
+    pub(crate) fn list_element_caps(&self, shape: &Shape) -> TraitCaps {
+        let Shape::List(list) = shape else {
+            return TraitCaps {
+                eq: false,
+                hash: false,
+                default: false,
+            };
+        };
+        self.trait_caps
+            .get(&list.element)
+            .copied()
+            .unwrap_or(TraitCaps {
+                eq: false,
+                hash: false,
+                default: false,
+            })
+    }
+
     fn try_emit_named_validated_newtype(
         &mut self,
         def: &Definition,
         type_name: &str,
         def_attr: &RustAttr,
-        rule_notes: &[String],
+        rule_notes: &mut Vec<String>,
     ) -> Result<bool, EmitError> {
+        let elem_caps = self.list_element_caps(&def.shape);
+        let unmapped = newtype::collect_unmapped_rules(&def.shape, elem_caps);
+        rule_notes.extend(self.handle_unmapped_rules(def, &unmapped)?);
+
         let vis = self.item_vis_tokens(def_attr);
         let mut docs_lines = def.docs.clone();
         docs_lines.extend(rule_notes.iter().cloned());
@@ -343,28 +362,67 @@ impl ModuleEmitter<'_> {
         } else {
             CrossModuleDefault::PrivateOnly
         };
-        let emitted = match &def.shape {
+        let err_name =
+            allocate_unique_name(&format!("{type_name}Error"), &mut self.used_type_names);
+        let emitted = self.emit_validated_newtype_shape(
+            def,
+            Some(def_attr),
+            type_name,
+            &err_name,
+            &vis,
+            &mut docs_lines,
+            cross_default,
+            elem_caps,
+        )?;
+        let Some(validated) = emitted else {
+            self.used_type_names.remove(&err_name);
+            return Ok(false);
+        };
+        self.validated_newtypes
+            .insert(def.id.clone(), validated.meta);
+        self.declarations.extend(validated.declarations);
+        Ok(true)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shared validated-newtype dispatch forwards context, error name, visibility, and caps"
+    )]
+    pub(crate) fn emit_validated_newtype_shape(
+        &mut self,
+        def: &Definition,
+        def_attr: Option<&RustAttr>,
+        type_name: &str,
+        err_name: &str,
+        vis: &TokenStream,
+        docs_lines: &mut Vec<String>,
+        cross_module_default: CrossModuleDefault,
+        elem_caps: TraitCaps,
+    ) -> Result<Option<newtype::ValidatedNewtype>, EmitError> {
+        match &def.shape {
             Shape::Primitive {
                 scalar: _,
                 numeric_bounds: _,
                 string_rules: _,
-            } => newtype::maybe_emit_newtype(
-                def,
-                &def.shape,
-                type_name,
-                &vis,
-                &docs_lines,
-                cross_default,
-                self.config,
-                &mut self.imports,
-            )?,
-            Shape::List(list) => {
-                if list.rules.min_len.is_none()
-                    && list.rules.max_len.is_none()
-                    && !list.rules.unique
-                {
-                    return Ok(false);
-                }
+            } => {
+                let ctx = NewtypeEmitContext {
+                    def,
+                    def_attr,
+                    pkg_attr: self.pkg_attr,
+                    type_name,
+                    err_name,
+                    vis,
+                    docs_lines,
+                    cross_module_default,
+                    config: self.config,
+                };
+                newtype::maybe_emit_newtype(&ctx, &def.shape, &mut self.imports)
+            }
+            Shape::List(list)
+                if list.rules.min_len.is_some()
+                    || list.rules.max_len.is_some()
+                    || list.rules.unique =>
+            {
                 let mut elem_notes = Vec::new();
                 let elem_ty = self.resolve_type_expr(
                     &def.id,
@@ -373,29 +431,27 @@ impl ModuleEmitter<'_> {
                     &mut elem_notes,
                 )?;
                 docs_lines.extend(elem_notes);
-                let elem_caps = self
-                    .trait_caps
-                    .get(&list.element)
-                    .copied()
-                    .unwrap_or(TraitCaps {
-                        eq: false,
-                        hash: false,
-                        default: false,
-                    });
-                newtype::emit_validated_list_newtype(
+                let ctx = NewtypeEmitContext {
                     def,
+                    def_attr,
+                    pkg_attr: self.pkg_attr,
+                    type_name,
+                    err_name,
+                    vis,
+                    docs_lines,
+                    cross_module_default,
+                    config: self.config,
+                };
+                newtype::emit_validated_list_newtype(
+                    &ctx,
                     &list.rules,
                     &elem_ty,
                     elem_caps,
-                    type_name,
-                    &vis,
-                    &docs_lines,
-                    cross_default,
-                    self.config,
                     &mut self.imports,
-                )?
+                )
             }
-            Shape::Literal { literal: _ }
+            Shape::List(_)
+            | Shape::Literal { literal: _ }
             | Shape::Struct(_)
             | Shape::Tuple(_)
             | Shape::Map(_)
@@ -406,17 +462,8 @@ impl ModuleEmitter<'_> {
             }
             | Shape::Ref { target: _ }
             | Shape::Any
-            | Shape::Constrained { inner: _, rules: _ } => None,
-        };
-
-        let Some(validated) = emitted else {
-            return Ok(false);
-        };
-        let _ = self.handle_unmapped_rules(def, &validated.unmapped_rules)?;
-        self.validated_newtypes
-            .insert(def.id.clone(), validated.meta);
-        self.declarations.extend(validated.declarations);
-        Ok(true)
+            | Shape::Constrained { inner: _, rules: _ } => Ok(None),
+        }
     }
 
     fn emit_struct(
@@ -541,19 +588,16 @@ impl ModuleEmitter<'_> {
                     quote! {}
                 };
                 let garde_attr = if is_garde(self.config) {
-                    if let Some(target_id) = inner_id {
-                        let mut unmapped = Vec::new();
-                        let attr = garde::target_garde_attr(
-                            self.schema,
-                            self.config,
-                            target_id,
-                            &mut unmapped,
-                        )?;
-                        docs_lines.extend(self.handle_unmapped_rules(def, &unmapped)?);
-                        attr
-                    } else {
-                        quote! { #[garde(skip)] }
-                    }
+                    let mut unmapped = Vec::new();
+                    let attr = garde::newtype_inner_garde_attr(
+                        self.schema,
+                        self.config,
+                        def,
+                        inner_id,
+                        &mut unmapped,
+                    )?;
+                    docs_lines.extend(self.handle_unmapped_rules(def, &unmapped)?);
+                    attr
                 } else {
                     quote! {}
                 };

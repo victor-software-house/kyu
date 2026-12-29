@@ -8,8 +8,8 @@ use kyu_config::{
     parse_rust_attributes,
 };
 use kyu_ir::{
-    ConstraintRule, Definition, DisjunctionForm, Literal, Schema, SchemaId, Shape, StructField,
-    StructOpenness, StructShape,
+    Definition, DisjunctionForm, Literal, Schema, SchemaId, Shape, StructField, StructOpenness,
+    StructShape,
 };
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
@@ -27,9 +27,7 @@ use crate::{
         garde, is_bok, is_garde, is_newtype_validation,
         newtype::{self, CrossModuleDefault, NewtypeCopy, NewtypeInvariant, NewtypeMeta},
     },
-    rust_syntax::{
-        TraitCaps, UsedImport, doc_attr_tokens, parse_type_override, string_type_tokens,
-    },
+    rust_syntax::{UsedImport, doc_attr_tokens, parse_type_override, string_type_tokens},
 };
 
 /// Whether a field belongs to a named struct or an enum struct variant.
@@ -342,124 +340,39 @@ impl ModuleEmitter<'_> {
         let Some(target_def) = self.schema.definition(&field.schema_id) else {
             return Ok(None);
         };
+        let elem_caps = self.list_element_caps(&target_def.shape);
+        let unmapped = newtype::collect_unmapped_rules(&target_def.shape, elem_caps);
+        let unmapped_notes = self.handle_unmapped_rules(parent, &unmapped)?;
+
         let mut newtype_docs = field.docs.clone();
         newtype_docs.extend(self.handle_unmapped_rules(target_def, &target_def.rules)?);
+        newtype_docs.extend(unmapped_notes.iter().cloned());
 
-        let maybe = match &target_def.shape {
-            Shape::Primitive {
-                scalar: _,
-                numeric_bounds: _,
-                string_rules: _,
-            } => {
-                let unique = allocate_unique_name(hint, &mut self.used_type_names);
-                let emitted = newtype::maybe_emit_newtype(
-                    target_def,
-                    &target_def.shape,
-                    &unique,
-                    vis,
-                    &newtype_docs,
-                    CrossModuleDefault::PrivateOnly,
-                    self.config,
-                    &mut self.imports,
-                )?;
-                if emitted.is_none() {
-                    self.used_type_names.remove(&unique);
-                    self.forward_unmapped_string_regex(parent, target_def, inline_notes)?;
-                }
-                emitted.map(|nt| (unique, nt))
-            }
-            Shape::List(list)
-                if list.rules.min_len.is_some()
-                    || list.rules.max_len.is_some()
-                    || list.rules.unique =>
-            {
-                let elem_ty = self.resolve_type_expr(
-                    &target_def.id,
-                    &list.element,
-                    &format!("{hint}Item"),
-                    inline_notes,
-                )?;
-                let elem_caps = self
-                    .trait_caps
-                    .get(&list.element)
-                    .copied()
-                    .unwrap_or(TraitCaps {
-                        eq: false,
-                        hash: false,
-                        default: false,
-                    });
-                let unique = allocate_unique_name(hint, &mut self.used_type_names);
-                let emitted = newtype::emit_validated_list_newtype(
-                    target_def,
-                    &list.rules,
-                    &elem_ty,
-                    elem_caps,
-                    &unique,
-                    vis,
-                    &newtype_docs,
-                    CrossModuleDefault::PrivateOnly,
-                    self.config,
-                    &mut self.imports,
-                )?;
-                if emitted.is_none() {
-                    self.used_type_names.remove(&unique);
-                }
-                emitted.map(|nt| (unique, nt))
-            }
-            Shape::List(_)
-            | Shape::Literal { literal: _ }
-            | Shape::Struct(_)
-            | Shape::Tuple(_)
-            | Shape::Map(_)
-            | Shape::Disjunction(_)
-            | Shape::Alias {
-                target: _,
-                newtype: _,
-            }
-            | Shape::Ref { target: _ }
-            | Shape::Any
-            | Shape::Constrained { inner: _, rules: _ } => None,
+        let unique = allocate_unique_name(hint, &mut self.used_type_names);
+        let err_name = allocate_unique_name(&format!("{unique}Error"), &mut self.used_type_names);
+        let emitted = self.emit_validated_newtype_shape(
+            target_def,
+            None,
+            &unique,
+            &err_name,
+            vis,
+            &mut newtype_docs,
+            CrossModuleDefault::PrivateOnly,
+            elem_caps,
+        )?;
+        let Some(validated) = emitted else {
+            self.used_type_names.remove(&unique);
+            self.used_type_names.remove(&err_name);
+            inline_notes.extend(unmapped_notes);
+            return Ok(None);
         };
 
-        maybe
-            .map(|(unique_name, validated)| {
-                inline_notes.extend(self.handle_unmapped_rules(parent, &validated.unmapped_rules)?);
-                self.declarations.extend(validated.declarations);
-                let ident = make_type_ident(&unique_name, &parent.cue_path, field.span.as_ref())?;
-                Ok(InlineNewtypeResolution {
-                    base_ty: quote! { #ident },
-                    meta: Some(validated.meta),
-                })
-            })
-            .transpose()
-    }
-
-    fn forward_unmapped_string_regex(
-        &mut self,
-        parent: &Definition,
-        target_def: &Definition,
-        inline_notes: &mut Vec<String>,
-    ) -> Result<(), EmitError> {
-        if let Shape::Primitive {
-            scalar: _,
-            numeric_bounds: _,
-            string_rules: Some(rules),
-        } = &target_def.shape
-        {
-            let mut unmapped = Vec::new();
-            for pat in &rules.patterns {
-                unmapped.push(ConstraintRule::RawExpr {
-                    expr: format!(r#"=~"{pat}" (regex requires validation = "garde")"#),
-                });
-            }
-            for neg in &rules.negated_patterns {
-                unmapped.push(ConstraintRule::RawExpr {
-                    expr: format!(r#"!~"{neg}" (regex requires validation = "garde")"#),
-                });
-            }
-            inline_notes.extend(self.handle_unmapped_rules(parent, &unmapped)?);
-        }
-        Ok(())
+        self.declarations.extend(validated.declarations);
+        let ident = make_type_ident(&unique, &parent.cue_path, field.span.as_ref())?;
+        Ok(Some(InlineNewtypeResolution {
+            base_ty: quote! { #ident },
+            meta: Some(validated.meta),
+        }))
     }
 
     pub(crate) fn prepare_open_or_pattern_field(
@@ -501,7 +414,15 @@ impl ModuleEmitter<'_> {
             quote! {}
         };
         let garde_attr = if is_garde(self.config) {
-            garde::extra_field_garde_attr(self.schema, entry_schema_id)
+            let mut unmapped = Vec::new();
+            let attr = garde::extra_field_garde_attr(
+                self.schema,
+                self.config,
+                entry_schema_id,
+                &mut unmapped,
+            )?;
+            inline_notes.extend(self.handle_unmapped_rules(parent, &unmapped)?);
+            attr
         } else {
             quote! {}
         };
@@ -561,6 +482,7 @@ impl ModuleEmitter<'_> {
                 resolved_def,
                 newtype_inner_shape,
                 validated_newtype,
+                validated_newtypes: &self.validated_newtypes,
                 cross_module_validated_newtype,
                 config: self.config,
             };

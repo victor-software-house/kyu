@@ -24,6 +24,8 @@ pub(crate) enum UsedImport {
     Borrow,
     /// `std::collections::BTreeMap`
     BTreeMap,
+    /// `std::collections::HashSet`
+    HashSet,
     /// `std::error`
     StdError,
     /// `std::sync::Arc`
