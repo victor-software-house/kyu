@@ -1,0 +1,18 @@
+[package]
+name = "kyu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Lossless CUE-to-Rust code generator with Schema IR, pure-Rust and Go frontends, and bok presets"
+keywords = ["cue", "cuelang", "codegen", "schema", "rust"]
+categories = ["development-tools", "config"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cap-lints", "warn"]
+
+[lints]
+workspace = true
