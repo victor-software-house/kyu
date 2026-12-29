@@ -1,5 +1,17 @@
 # Changelog
 
+## kyu [0.0.1-rc.2](https://github.com/victor-software-house/kyu/compare/v0.0.1-rc.1...v0.0.1-rc.2) - 2026-12-29
+
+### Breaking
+
+- **cli**: - Upgrade `ctl-core` and `ctl-fixture` to `0.9.0-rc.29`.
+  - Complete `kyu` CLI verbs (`generate`, `check`, `vet`, `ir dump`, `schema export`, `init --codegen`), progressive `skill` topics, `[workspace.metadata.size]` budgets, and `#[derive(ctl_core::Diagnostic)]` span errors.
+  - Upgrade `kyu-macros` (`cue_include!`) with error-recovering `syn 3` parsing, Cargo metadata cascading, `include_bytes!` config anchors, and zero-runtime-byte editor probes.
+  - Add opt-in `kyu::build_rs` `OUT_DIR` helper, `examples/generate_tool.cue`, and `#[non_exhaustive]` on `kyu::Error` and `kyu_cli::CliError` ([`97a7ce9`](https://github.com/victor-software-house/kyu/commit/97a7ce95411c18b94f6037a0166c1b55844f89e5)).
+- **emit**: Add `bok`, `garde`, `TryFrom` newtype, and `schemars` presets to `kyu-emit`.
+  Mark `EmitError` `#[non_exhaustive]` and add `EmitError::FeatureDisabled`.
+  Scope `kyu::codegen` stale-file pruning to each target header ([`2eac009`](https://github.com/victor-software-house/kyu/commit/2eac00950e0a274d8fc49271aeb7284a66e665ba)).
+
 ## kyu 0.0.1-rc.1 - 2026-12-29
 
 ### Added
