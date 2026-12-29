@@ -175,7 +175,7 @@ Generated Rust 2024 satisfies `missing_docs`, `missing_debug_implementations`, `
 
 Composable presets:
 
-1. **`serde` (default on):** `Serialize`/`Deserialize`, `deny_unknown_fields` on closed `#Def` structs, flattened `BTreeMap<String, JsonValue>` on open structs (`...`), `#[serde(default)]` functions from `*default | ...`, `skip_serializing_if` on `Option`, and tagged/adjacent/untagged enums.
+1. **`serde` (default on):** `Serialize`/`Deserialize`, `deny_unknown_fields` on closed `#Def` structs, flattened `BTreeMap<String, JsonValue>` on open structs (`...`), `#[serde(default)]` functions from `*default | ...`, `skip_serializing_if` on optional fields, `#[serde(deserialize_with = "Option::deserialize")]` on required-nullable (`null | T`) fields, and tagged/adjacent/untagged enums.
 
 2. **`bok 0.0.5` (first-class opt-in):**
    - Pure string unions emit `#[derive(bok::EnumStr)]` with single-source `#[bok(serde)]`, default `Copy` `as_str(self)` (`no_copy` opt-out), `aliases(...)`, `trim`, `case_insensitive`, `Display`, `FromStr`, and `ParseEnumError`.
@@ -230,9 +230,9 @@ Human output underlines `CUE` spans; `--format json` emits `ANSI`-free `ErrorBod
 | `kyu-go` | `std` | `vet` |
 | `kyu-extract` | `pure` | `go`, `vet` |
 | `kyu-emit` | `serde` | `bok`, `garde`, `schemars`, `newtype-validation`, `diff` |
-| `kyu-macros` | `pure` | `bok`, `garde`, `schemars` |
-| `kyu-cli` | `pure`, `go`, `bok`, `garde`, `schemars`, `vet`, `diagnostics` | `cue-config`, `yaml-config`, `json-config` |
-| `kyu` | `ir`, `config`, `pure`, `emit`, `codegen` | `go`, `vet`, `bok`, `garde`, `schemars`, `build-rs`, `macros`, `diagnostics` |
+| `kyu-macros` | `pure` | `bok`, `garde`, `newtype-validation`, `schemars` |
+| `kyu-cli` | `pure`, `go`, `bok`, `garde`, `newtype-validation`, `schemars`, `vet`, `diagnostics` | `cue-config`, `yaml-config`, `json-config` |
+| `kyu` | `ir`, `config`, `pure`, `emit`, `codegen` | `go`, `vet`, `bok`, `garde`, `newtype-validation`, `schemars`, `build-rs`, `macros`, `diagnostics` |
 
 With pure-Rust defaults, `kyu` and `kyu-macros` need zero Go toolchain.
 First-party crates in that graph add zero `unsafe` and zero `build.rs` scripts unless a consumer turns on `go`.
