@@ -1104,6 +1104,41 @@ func TestDispatchBoundsAndErrors(t *testing.T) {
 				wantAnyShape:  false,
 				wantWarnCount: 1,
 			},
+			{
+				name: "referenced plain-kind disjunctions narrowed to scalar emit no warning",
+				src: heredoc.Doc(`
+					package rules
+					#A: int | string
+					#B: string | bool
+					#Cfg: {
+						val: #A & #B
+					}
+				`),
+				wantAnyShape:  false,
+				wantWarnCount: 0,
+			},
+			{
+				name: "disjunction with regex constraint narrowed to scalar warns",
+				src: heredoc.Doc(`
+					package rules
+					#Cfg: {
+						val: (int | =~"^a") & (string | bool)
+					}
+				`),
+				wantAnyShape:  false,
+				wantWarnCount: 1,
+			},
+			{
+				name: "disjunction with literals narrowed to scalar warns",
+				src: heredoc.Doc(`
+					package rules
+					#Cfg: {
+						val: ("a" | "b" | int) & (string | bool)
+					}
+				`),
+				wantAnyShape:  false,
+				wantWarnCount: 1,
+			},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {

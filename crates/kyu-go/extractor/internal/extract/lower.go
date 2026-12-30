@@ -394,8 +394,7 @@ func (l *lowerer) tryLowerConjunction(pathID string, whole cue.Value, args []cue
 
 	_, isWholeScalar := scalarFromKind(whole.IncompleteKind())
 	for _, term := range unsupported {
-		termOp, _ := term.Expr()
-		if hasScalar || !isWholeScalar || termOp != cue.OrOp {
+		if hasScalar || !isWholeScalar || !isPlainKindDisjunction(term, 0) {
 			l.warnUnsupportedConstraint(term)
 		}
 	}
@@ -656,6 +655,68 @@ func tryLowerStdlibListTerm(term cue.Value, op cue.Op, args []cue.Value) *ir.Lis
 		return &ir.ListRules{Unique: true}
 	}
 	return nil
+}
+
+func isPlainKindDisjunction(v cue.Value, depth int) bool {
+	if depth >= maxLowerDepth {
+		return false
+	}
+	d := derefOnce(v)
+	op, args := d.Expr()
+	if op != cue.OrOp || len(args) < 2 {
+		return false
+	}
+	for _, arg := range args {
+		if !isPlainKindBranch(arg, depth+1) {
+			return false
+		}
+	}
+	return true
+}
+
+func isPlainKindBranch(v cue.Value, depth int) bool {
+	if depth >= maxLowerDepth {
+		return false
+	}
+	d := derefOnce(v)
+	op, args := d.Expr()
+	if op == cue.OrOp && len(args) >= 2 {
+		for _, arg := range args {
+			if !isPlainKindBranch(arg, depth+1) {
+				return false
+			}
+		}
+		return true
+	}
+	if op != cue.NoOp || d.IsConcrete() {
+		return false
+	}
+	_, isScalar := scalarFromKind(d.IncompleteKind())
+	return isScalar
+}
+
+func derefOnce(v cue.Value) cue.Value {
+	visited := make(map[string]struct{})
+	for range maxLowerDepth {
+		refRoot, refPath := v.ReferencePath()
+		if !refRoot.Exists() || len(refPath.Selectors()) == 0 {
+			return v
+		}
+		key := refVisitKey(refRoot, refPath)
+		if _, seen := visited[key]; seen {
+			return v
+		}
+		visited[key] = struct{}{}
+		target := cue.Dereference(v)
+		if !target.Exists() {
+			target = refRoot.LookupPath(refPath)
+		}
+		if !target.Exists() {
+			return v
+		}
+		v = target
+	}
+	return v
 }
 
 func tryLowerUnaryPrimitive(op cue.Op, args []cue.Value) (ir.PrimitiveShape, bool) {
