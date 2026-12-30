@@ -393,8 +393,9 @@ func (l *lowerer) tryLowerConjunction(pathID string, whole cue.Value, args []cue
 	}
 
 	_, isWholeScalar := scalarFromKind(whole.IncompleteKind())
-	if hasScalar || !isWholeScalar {
-		for _, term := range unsupported {
+	for _, term := range unsupported {
+		termOp, _ := term.Expr()
+		if hasScalar || !isWholeScalar || termOp != cue.OrOp {
 			l.warnUnsupportedConstraint(term)
 		}
 	}

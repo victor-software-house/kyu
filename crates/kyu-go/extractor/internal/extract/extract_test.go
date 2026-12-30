@@ -1093,6 +1093,17 @@ func TestDispatchBoundsAndErrors(t *testing.T) {
 				wantAnyShape:  false,
 				wantWarnCount: 0,
 			},
+			{
+				name: "scalar-narrowed disjunction with matchN warns on matchN only",
+				src: heredoc.Doc(`
+					package rules
+					#Cfg: {
+						val: (int | string) & (string | bool) & matchN(1, ["a", "b"])
+					}
+				`),
+				wantAnyShape:  false,
+				wantWarnCount: 1,
+			},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
