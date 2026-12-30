@@ -30,12 +30,13 @@ type loweredValue struct {
 }
 
 type lowerer struct {
-	ctx       context.Context
-	pkgName   string
-	root      cue.Value
-	schema    ir.Schema
-	rootNames map[string]struct{}
-	depth     int
+	ctx         context.Context
+	pkgName     string
+	root        cue.Value
+	schema      ir.Schema
+	rootNames   map[string]struct{}
+	depth       int
+	forceClosed bool
 }
 
 func newLowerer(ctx context.Context, pkgName, cueVersion string) *lowerer {
@@ -203,6 +204,11 @@ func (l *lowerer) lowerValue(pathID string, v cue.Value, mode collapseMode) (low
 	defer func() { l.depth-- }()
 
 	op, args := v.Expr()
+	if op == cue.AndOp && len(args) > 1 {
+		if single, ok := singleNonTopArg(args); ok {
+			return l.lowerValue(pathID, single, mode)
+		}
+	}
 	if op == cue.OrOp && len(args) > 1 {
 		return l.lowerDisjunction(pathID, v, args, mode)
 	}
@@ -225,8 +231,10 @@ func (l *lowerer) lowerValue(pathID string, v cue.Value, mode collapseMode) (low
 		}
 	}
 
-	// List checks (`[...string] & list.MinItems(1)`) fail `v.Err()` on the
-	// open-list default `[]`, so lower them before `v.Err()`.
+	// List checks (`[...string] & list.MinItems(1)`) and struct checks
+	// (`{[string]: string} & struct.MinFields(1)`) fail `v.Err()` on the
+	// open-list default `[]` and open-struct default `{}`, so lower them
+	// before `v.Err()`.
 	if op == cue.AndOp && len(args) > 1 && (v.IncompleteKind() == cue.BottomKind || v.IncompleteKind()&cue.ListKind != 0) {
 		if lowered, handled, err := l.tryLowerListConjunction(pathID, args); handled || err != nil {
 			if err == nil && lowered.defaultLiteral == nil {
@@ -235,8 +243,24 @@ func (l *lowerer) lowerValue(pathID string, v cue.Value, mode collapseMode) (low
 			return lowered, err
 		}
 	}
+	if op == cue.AndOp && len(args) > 1 && (v.IncompleteKind() == cue.BottomKind || v.IncompleteKind()&cue.StructKind != 0) {
+		if lowered, handled, err := l.tryLowerStructConjunction(pathID, v, args); handled || err != nil {
+			if err == nil && lowered.defaultLiteral == nil {
+				lowered.defaultLiteral = attachedDefault
+			}
+			return lowered, err
+		}
+	}
 
 	if err := v.Err(); err != nil {
+		if v.Validate(cue.Concrete(false)) == nil && canLowerAsStruct(v) {
+			l.warnUnresolvedComprehension(v, err)
+			lowered, structErr := l.lowerStruct(pathID, v)
+			if structErr == nil && lowered.defaultLiteral == nil {
+				lowered.defaultLiteral = attachedDefault
+			}
+			return lowered, structErr
+		}
 		return loweredValue{}, cueErr("kyu.go.eval_error", err)
 	}
 
@@ -266,17 +290,49 @@ func (l *lowerer) lowerValue(pathID string, v cue.Value, mode collapseMode) (low
 			}, nil
 		}
 	}
-	if op == cue.CallOp && v.Kind() != cue.ListKind && v.IncompleteKind()&cue.ListKind != 0 {
-		l.warnUnsupportedConstraint(v)
-		if v.IncompleteKind() == cue.ListKind {
-			anyID := l.registerOrRef(pathID+".$elem", "Item", ir.AnyShape{Kind: "any"})
+	if v.IncompleteKind() == cue.StructKind && v.Kind() != cue.StructKind {
+		if bounds := tryLowerStdlibStructTerm(op, args); bounds != nil {
+			innerID := l.registerOrRef(pathID+".$inner", "Inner", ir.StructShape{
+				Kind:     "struct",
+				Openness: ir.OpennessOpen,
+				Fields:   []ir.StructField{},
+			})
 			return loweredValue{
-				shape: ir.ListShape{
-					Kind:    "list",
-					Element: anyID,
+				shape: ir.ConstrainedShape{
+					Kind:  "constrained",
+					Inner: innerID,
+					Rules: bounds.toRules(),
 				},
 				defaultLiteral: attachedDefault,
 			}, nil
+		}
+	}
+	if op == cue.CallOp {
+		switch {
+		case v.Kind() != cue.ListKind && v.IncompleteKind()&cue.ListKind != 0:
+			l.warnUnsupportedConstraint(v)
+			if v.IncompleteKind() == cue.ListKind {
+				anyID := l.registerOrRef(pathID+".$elem", "Item", ir.AnyShape{Kind: "any"})
+				return loweredValue{
+					shape: ir.ListShape{
+						Kind:    "list",
+						Element: anyID,
+					},
+					defaultLiteral: attachedDefault,
+				}, nil
+			}
+		case v.Kind() != cue.StructKind && v.IncompleteKind()&cue.StructKind != 0:
+			l.warnUnsupportedConstraint(v)
+			if v.IncompleteKind() == cue.StructKind {
+				return loweredValue{
+					shape: ir.StructShape{
+						Kind:     "struct",
+						Openness: ir.OpennessOpen,
+						Fields:   []ir.StructField{},
+					},
+					defaultLiteral: attachedDefault,
+				}, nil
+			}
 		}
 	}
 
@@ -332,6 +388,15 @@ func (l *lowerer) warnUnsupportedConstraint(term cue.Value) {
 	})
 }
 
+func (l *lowerer) warnUnresolvedComprehension(v cue.Value, err error) {
+	l.schema.Diagnostics = append(l.schema.Diagnostics, ir.DiagnosticEntry{
+		Code:     "kyu.go.unsupported_constraint",
+		Severity: ir.SeverityWarning,
+		Message:  fmt.Sprintf("unresolved struct comprehension is not represented in IR: %v", err),
+		Span:     spanFromPos(v.Pos()),
+	})
+}
+
 func (l *lowerer) tryLowerConjunction(pathID string, whole cue.Value, args []cue.Value) (loweredValue, bool, error) {
 	if whole.IncompleteKind() == cue.StructKind {
 		lowered, err := l.lowerStruct(pathID, whole)
@@ -370,6 +435,9 @@ func (l *lowerer) tryLowerConjunction(pathID string, whole cue.Value, args []cue
 	)
 	for _, term := range terms {
 		termOp, termArgs := term.Expr()
+		if termOp == cue.NoOp && term.IncompleteKind() == cue.TopKind && term.Err() == nil {
+			continue
+		}
 		if prim, ok := tryLowerUnaryPrimitive(termOp, termArgs); ok {
 			scalar = mergeScalar(scalar, hasScalar, prim.Scalar)
 			hasScalar = true
@@ -493,6 +561,9 @@ func (l *lowerer) tryLowerListConjunction(pathID string, args []cue.Value) (lowe
 	)
 	for _, term := range terms {
 		termOp, termArgs := term.Expr()
+		if termOp == cue.NoOp && term.IncompleteKind() == cue.TopKind && term.Err() == nil {
+			continue
+		}
 		if rule := tryLowerStdlibListTerm(term, termOp, termArgs); rule != nil {
 			listRules = mergeListRules(listRules, rule)
 			continue
@@ -918,27 +989,49 @@ func (l *lowerer) lowerDisjunction(pathID string, whole cue.Value, rawArgs []cue
 
 func (l *lowerer) lowerStruct(pathID string, v cue.Value) (loweredValue, error) {
 	openness := ir.OpennessOpen
-	if v.IsClosed() {
+	if v.IsClosed() || l.forceClosed {
 		openness = ir.OpennessClosed
 	}
 
-	iter, err := v.Fields(cue.Definitions(false), cue.Optional(true))
+	iter, err := v.Fields(cue.Definitions(false), cue.Optional(true), cue.Patterns(true))
 	if err != nil {
 		return loweredValue{}, cueErr("kyu.go.eval_error", err)
 	}
 
 	fields := []ir.StructField{}
+	var patterns []ir.PatternConstraint
 	for iter.Next() {
 		sel := iter.Selector()
-		name := sel.Unquoted()
+		ct := sel.ConstraintType()
 		fv := iter.Value()
+		if ct == cue.PatternConstraint {
+			if fv.IncompleteKind() == cue.BottomKind && fv.Validate(cue.Concrete(false)) != nil {
+				l.warnUnsupportedConstraint(sel.Pattern())
+				continue
+			}
+			entryID := patternChildID(pathID, len(patterns))
+			lowered, err := l.lowerValue(entryID, fv, collapseStandalone)
+			if err != nil {
+				return loweredValue{}, err
+			}
+			keyPattern, exact := extractKeyPattern(sel.Pattern())
+			if !exact {
+				l.warnUnsupportedConstraint(sel.Pattern())
+			}
+			entrySchema := l.registerOrRef(entryID, "Entry", lowered.shape)
+			patterns = append(patterns, ir.PatternConstraint{
+				KeyPattern:  keyPattern,
+				EntrySchema: entrySchema,
+			})
+			continue
+		}
+		name := sel.Unquoted()
 		childID := pathID + "." + name
 		lowered, err := l.lowerValue(childID, fv, collapseStructField)
 		if err != nil {
 			return loweredValue{}, err
 		}
 		schemaID := l.registerOrRef(childID, name, lowered.shape)
-		ct := sel.ConstraintType()
 		fields = append(fields, ir.StructField{
 			Name:           name,
 			SchemaID:       schemaID,
@@ -952,18 +1045,19 @@ func (l *lowerer) lowerStruct(pathID string, v cue.Value) (loweredValue, error) 
 		})
 	}
 
-	var patterns []ir.PatternConstraint
-	anyStr := v.LookupPath(cue.MakePath(cue.AnyString))
-	if anyStr.Exists() {
-		entryID := pathID + ".$entry"
-		lowered, err := l.lowerValue(entryID, anyStr, collapseStandalone)
-		if err != nil {
-			return loweredValue{}, err
+	if len(patterns) == 0 {
+		anyStr := v.LookupPath(cue.MakePath(cue.AnyString))
+		if anyStr.Exists() {
+			entryID := pathID + ".$entry"
+			lowered, err := l.lowerValue(entryID, anyStr, collapseStandalone)
+			if err != nil {
+				return loweredValue{}, err
+			}
+			entrySchema := l.registerOrRef(entryID, "Entry", lowered.shape)
+			patterns = append(patterns, ir.PatternConstraint{
+				EntrySchema: entrySchema,
+			})
 		}
-		entrySchema := l.registerOrRef(entryID, "Entry", lowered.shape)
-		patterns = append(patterns, ir.PatternConstraint{
-			EntrySchema: entrySchema,
-		})
 	}
 
 	if len(fields) == 0 && len(patterns) == 1 {

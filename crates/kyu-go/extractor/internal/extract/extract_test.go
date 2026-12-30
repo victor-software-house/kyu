@@ -1193,4 +1193,349 @@ func TestDispatchBoundsAndErrors(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("struct MinFields MaxFields and abstract strict comprehension schemas", func(t *testing.T) {
+		t.Parallel()
+		src := heredoc.Doc(`
+			package strict
+			import "list"
+			import "struct"
+
+			#Parser: "text" | "enum_str" | "toggle"
+
+			#Entry: {
+				name!:   string & !=""
+				parser!: #Parser
+				on?:     string & !=""
+				off?:    string & !=""
+			}
+
+			#Base: {
+				cfgs!: {
+					[string & !=""]: string & !=""
+				} & struct.MinFields(1)
+				entries!: [...#Entry] & list.MinItems(1)
+				meta!: {
+					[string]: int
+				} & struct.MinFields(1) & struct.MaxFields(8)
+				onlyMin!: struct.MinFields(2)
+			}
+
+			#BaseStrict: #Base & {
+				cfgs:       _
+				entries:    _
+				_cfgNames:  {for k, _ in cfgs {(k): true}}
+				_entryKeys: [for e in entries {e.name}]
+				_unique:    list.UniqueItems() & _entryKeys
+				entries: [...{
+					parser: _
+					if parser == "toggle" {
+						on!:  string & !=""
+						off!: string & !=""
+					}
+				}]
+			}
+		`)
+		schema, err := extract.Source(t.Context(), "strict.cue", src)
+		if err != nil {
+			t.Fatalf("Source failed: %v", err)
+		}
+		if len(schema.Diagnostics) == 0 {
+			t.Fatalf("expected unsupported_constraint warnings for non-regex map key and unresolved comprehension, got 0")
+		}
+		for _, diag := range schema.Diagnostics {
+			if diag.Code != "kyu.go.unsupported_constraint" || diag.Severity != ir.SeverityWarning {
+				t.Fatalf("unexpected diagnostic: %+v", diag)
+			}
+		}
+
+		for _, defID := range []string{"strict.#Base", "strict.#BaseStrict"} {
+			st, ok := schema.Definitions[defID].Shape.(ir.StructShape)
+			if !ok {
+				t.Fatalf("%s shape = %T, want ir.StructShape", defID, schema.Definitions[defID].Shape)
+			}
+			fields := make(map[string]ir.StructField, len(st.Fields))
+			for _, f := range st.Fields {
+				fields[f.Name] = f
+			}
+
+			cfgsDef := schema.Definitions[fields["cfgs"].SchemaID]
+			constrained, ok := cfgsDef.Shape.(ir.ConstrainedShape)
+			if !ok {
+				t.Fatalf("%s.cfgs shape = %T, want ir.ConstrainedShape", defID, cfgsDef.Shape)
+			}
+			wantRules := []ir.ConstraintRule{ir.MinFieldsRule{Kind: "min-fields", Count: 1}}
+			if diff := cmp.Diff(wantRules, constrained.Rules); diff != "" {
+				t.Fatalf("%s.cfgs rules mismatch (-want +got):\n%s", defID, diff)
+			}
+			if _, ok := schema.Definitions[constrained.Inner].Shape.(ir.MapShape); !ok {
+				t.Fatalf("%s.cfgs inner = %T, want ir.MapShape", defID, schema.Definitions[constrained.Inner].Shape)
+			}
+
+			entriesDef := schema.Definitions[fields["entries"].SchemaID]
+			listShape, ok := entriesDef.Shape.(ir.ListShape)
+			if !ok || listShape.Rules == nil || listShape.Rules.MinLen == nil || *listShape.Rules.MinLen != 1 {
+				t.Fatalf("%s.entries = %#v, want ListShape with MinLen=1", defID, entriesDef.Shape)
+			}
+		}
+
+		// Verify meta carries both MinFields and MaxFields rules.
+		base, ok := schema.Definitions["strict.#Base"].Shape.(ir.StructShape)
+		if !ok {
+			t.Fatalf("strict.#Base shape = %T, want ir.StructShape", schema.Definitions["strict.#Base"].Shape)
+		}
+		var metaID, onlyMinID string
+		for _, f := range base.Fields {
+			switch f.Name {
+			case "meta":
+				metaID = f.SchemaID
+			case "onlyMin":
+				onlyMinID = f.SchemaID
+			}
+		}
+		metaShape, ok := schema.Definitions[metaID].Shape.(ir.ConstrainedShape)
+		if !ok {
+			t.Fatalf("meta shape = %T, want ir.ConstrainedShape", schema.Definitions[metaID].Shape)
+		}
+		wantMeta := []ir.ConstraintRule{
+			ir.MinFieldsRule{Kind: "min-fields", Count: 1},
+			ir.MaxFieldsRule{Kind: "max-fields", Count: 8},
+		}
+		if diff := cmp.Diff(wantMeta, metaShape.Rules); diff != "" {
+			t.Fatalf("meta rules mismatch (-want +got):\n%s", diff)
+		}
+		onlyMinShape, ok := schema.Definitions[onlyMinID].Shape.(ir.ConstrainedShape)
+		if !ok || len(onlyMinShape.Rules) != 1 {
+			t.Fatalf("onlyMin shape = %#v, want ConstrainedShape with 1 rule", schema.Definitions[onlyMinID].Shape)
+		}
+	})
+
+	t.Run("conflicting struct MinFields and MaxFields fails", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name string
+			src  string
+		}{
+			{
+				name: "min exceeds max",
+				src: heredoc.Doc(`
+					package conflict
+					import "struct"
+					#Bad: {
+						m: { [string]: int } & struct.MinFields(5) & struct.MaxFields(2)
+					}
+				`),
+			},
+			{
+				name: "declared fields exceed max",
+				src: heredoc.Doc(`
+					package conflict
+					import "struct"
+					#Bad: {
+						m: { a: 1, b: 2 } & struct.MaxFields(1)
+					}
+				`),
+			},
+			{
+				name: "closed struct fewer fields than min",
+				src: heredoc.Doc(`
+					package conflict
+					import "struct"
+					#Bad: { a?: int } & struct.MinFields(2)
+				`),
+			},
+			{
+				name: "every disjunction arm exceeds max",
+				src: heredoc.Doc(`
+					package conflict
+					import "struct"
+					#Bad: ({ a: 1, b: 2 } | { c: 1, d: 2 }) & struct.MaxFields(1)
+				`),
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				if _, err := extract.Source(t.Context(), "conflict.cue", tc.src); err == nil {
+					t.Fatalf("expected struct bounds error, got nil")
+				}
+			})
+		}
+	})
+
+	t.Run("struct conjunction preserves closedness and handles disjunction operands", func(t *testing.T) {
+		t.Parallel()
+		src := heredoc.Doc(`
+			package rules
+			import "struct"
+
+			#ClosedMin: { a?: int, b?: string } & struct.MinFields(1)
+			#NestedClosed: { inner: { leaf: int } } & struct.MinFields(1)
+			#UnionMin: ({ a!: int } | { b!: string }) & struct.MinFields(1)
+			distUnion: ({ a!: int } | { b!: string }) & { c: int } & struct.MinFields(1)
+		`)
+		schema, err := extract.Source(t.Context(), "struct_conj_edge.cue", src)
+		if err != nil {
+			t.Fatalf("Source failed: %v", err)
+		}
+		if len(schema.Diagnostics) != 0 {
+			t.Fatalf("expected 0 diagnostics, got %+v", schema.Diagnostics)
+		}
+
+		closedMin, ok := schema.Definitions["rules.#ClosedMin"].Shape.(ir.ConstrainedShape)
+		if !ok {
+			t.Fatalf("#ClosedMin shape = %T, want ir.ConstrainedShape", schema.Definitions["rules.#ClosedMin"].Shape)
+		}
+		closedInner, ok := schema.Definitions[closedMin.Inner].Shape.(ir.StructShape)
+		if !ok {
+			t.Fatalf("#ClosedMin inner = %T, want ir.StructShape", schema.Definitions[closedMin.Inner].Shape)
+		}
+		if closedInner.Openness != ir.OpennessClosed {
+			t.Fatalf("#ClosedMin inner openness = %q, want %q", closedInner.Openness, ir.OpennessClosed)
+		}
+
+		nestedClosed, ok := schema.Definitions["rules.#NestedClosed"].Shape.(ir.ConstrainedShape)
+		if !ok {
+			t.Fatalf("#NestedClosed shape = %T, want ir.ConstrainedShape", schema.Definitions["rules.#NestedClosed"].Shape)
+		}
+		nestedOuter, ok := schema.Definitions[nestedClosed.Inner].Shape.(ir.StructShape)
+		if !ok || len(nestedOuter.Fields) != 1 {
+			t.Fatalf("#NestedClosed inner = %#v, want 1-field StructShape", schema.Definitions[nestedClosed.Inner].Shape)
+		}
+		nestedLeaf, ok := schema.Definitions[nestedOuter.Fields[0].SchemaID].Shape.(ir.StructShape)
+		if !ok || nestedLeaf.Openness != ir.OpennessClosed {
+			t.Fatalf("#NestedClosed.inner = %#v, want closed StructShape", schema.Definitions[nestedOuter.Fields[0].SchemaID].Shape)
+		}
+
+		for _, defID := range []string{"rules.#UnionMin", "rules.distUnion"} {
+			unionMin, ok := schema.Definitions[defID].Shape.(ir.ConstrainedShape)
+			if !ok {
+				t.Fatalf("%s shape = %T, want ir.ConstrainedShape", defID, schema.Definitions[defID].Shape)
+			}
+			disj, ok := schema.Definitions[unionMin.Inner].Shape.(ir.DisjunctionShape)
+			if !ok || len(disj.Branches) != 2 {
+				t.Fatalf("%s inner = %#v, want 2-branch DisjunctionShape", defID, schema.Definitions[unionMin.Inner].Shape)
+			}
+			for _, branch := range disj.Branches {
+				arm, ok := schema.Definitions[branch.SchemaID].Shape.(ir.StructShape)
+				if !ok {
+					t.Fatalf("%s branch %s = %#v, want StructShape", defID, branch.SchemaID, schema.Definitions[branch.SchemaID].Shape)
+				}
+				if defID == "rules.#UnionMin" && arm.Openness != ir.OpennessClosed {
+					t.Fatalf("%s branch %s openness = %q, want %q", defID, branch.SchemaID, arm.Openness, ir.OpennessClosed)
+				}
+				if defID == "rules.distUnion" && len(arm.Fields) != 2 {
+					t.Fatalf("%s branch %s fields = %d, want 2 (distributed c field)", defID, branch.SchemaID, len(arm.Fields))
+				}
+			}
+		}
+	})
+
+	t.Run("closed struct with unresolved comprehension and MinFields warns instead of rejecting", func(t *testing.T) {
+		t.Parallel()
+		src := heredoc.Doc(`
+			package rules
+			import "struct"
+
+			#Guarded: {
+				on: bool
+				if on {
+					x: int
+				}
+			} & struct.MinFields(2)
+		`)
+		schema, err := extract.Source(t.Context(), "guarded_min.cue", src)
+		if err != nil {
+			t.Fatalf("Source failed: %v", err)
+		}
+		if len(schema.Diagnostics) == 0 || schema.Diagnostics[0].Code != "kyu.go.unsupported_constraint" {
+			t.Fatalf("expected unsupported_constraint warning, got %+v", schema.Diagnostics)
+		}
+		guarded, ok := schema.Definitions["rules.#Guarded"].Shape.(ir.ConstrainedShape)
+		if !ok {
+			t.Fatalf("#Guarded shape = %T, want ir.ConstrainedShape", schema.Definitions["rules.#Guarded"].Shape)
+		}
+		st, ok := schema.Definitions[guarded.Inner].Shape.(ir.StructShape)
+		if !ok || st.Openness != ir.OpennessClosed {
+			t.Fatalf("#Guarded inner = %#v, want closed StructShape", schema.Definitions[guarded.Inner].Shape)
+		}
+	})
+
+	t.Run("bottom pattern and non-exact key pattern warn instead of aborting or silently dropping", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name          string
+			src           string
+			wantWarnCount int
+			wantKeyRegex  string
+		}{
+			{
+				name: "bottom pattern forbids prefix keys",
+				src: heredoc.Doc(`
+					package pats
+					#Obj: {
+						name: string
+						[=~"^_"]: _|_
+					}
+				`),
+				wantWarnCount: 1,
+			},
+			{
+				name: "regex conjunction loses second regex and warns",
+				src: heredoc.Doc(`
+					package pats
+					#Obj: {
+						[=~"^a" & =~"z$"]: int
+					}
+				`),
+				wantWarnCount: 1,
+				wantKeyRegex:  "^a",
+			},
+			{
+				name: "disjunction key pattern warns",
+				src: heredoc.Doc(`
+					package pats
+					#Obj: {
+						["a" | "b"]: int
+					}
+				`),
+				wantWarnCount: 1,
+			},
+			{
+				name: "exact single regex key pattern emits no warning",
+				src: heredoc.Doc(`
+					package pats
+					#Obj: {
+						[=~"^[a-z]+$"]: int
+					}
+				`),
+				wantWarnCount: 0,
+				wantKeyRegex:  "^[a-z]+$",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				schema, err := extract.Source(t.Context(), "pats.cue", tc.src)
+				if err != nil {
+					t.Fatalf("Source failed: %v", err)
+				}
+				warnCount := 0
+				for _, diag := range schema.Diagnostics {
+					if diag.Code == "kyu.go.unsupported_constraint" {
+						warnCount++
+					}
+				}
+				if warnCount != tc.wantWarnCount {
+					t.Fatalf("unsupported_constraint count = %d, want %d (diagnostics: %+v)", warnCount, tc.wantWarnCount, schema.Diagnostics)
+				}
+				if tc.wantKeyRegex != "" {
+					mp, ok := schema.Definitions["pats.#Obj"].Shape.(ir.MapShape)
+					if !ok || mp.KeyPattern != tc.wantKeyRegex {
+						t.Fatalf("shape = %#v, want MapShape with KeyPattern=%q", schema.Definitions["pats.#Obj"].Shape, tc.wantKeyRegex)
+					}
+				}
+			})
+		}
+	})
 }
