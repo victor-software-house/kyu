@@ -1193,4 +1193,129 @@ func TestDispatchBoundsAndErrors(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("struct MinFields MaxFields and abstract strict comprehension schemas", func(t *testing.T) {
+		t.Parallel()
+		src := heredoc.Doc(`
+			package strict
+			import "list"
+			import "struct"
+
+			#Parser: "text" | "enum_str" | "toggle"
+
+			#Entry: {
+				name!:   string & !=""
+				parser!: #Parser
+				on?:     string & !=""
+				off?:    string & !=""
+			}
+
+			#Base: {
+				cfgs!: {
+					[string & !=""]: string & !=""
+				} & struct.MinFields(1)
+				entries!: [...#Entry] & list.MinItems(1)
+				meta!: {
+					[string]: int
+				} & struct.MinFields(1) & struct.MaxFields(8)
+				onlyMin!: struct.MinFields(2)
+			}
+
+			#BaseStrict: #Base & {
+				cfgs:       _
+				entries:    _
+				_cfgNames:  {for k, _ in cfgs {(k): true}}
+				_entryKeys: [for e in entries {e.name}]
+				_unique:    list.UniqueItems() & _entryKeys
+				entries: [...{
+					parser: _
+					if parser == "toggle" {
+						on!:  string & !=""
+						off!: string & !=""
+					}
+				}]
+			}
+		`)
+		schema, err := extract.Source(t.Context(), "strict.cue", src)
+		if err != nil {
+			t.Fatalf("Source failed: %v", err)
+		}
+		if len(schema.Diagnostics) != 0 {
+			t.Fatalf("expected 0 diagnostics, got %+v", schema.Diagnostics)
+		}
+
+		for _, defID := range []string{"strict.#Base", "strict.#BaseStrict"} {
+			st, ok := schema.Definitions[defID].Shape.(ir.StructShape)
+			if !ok {
+				t.Fatalf("%s shape = %T, want ir.StructShape", defID, schema.Definitions[defID].Shape)
+			}
+			fields := make(map[string]ir.StructField, len(st.Fields))
+			for _, f := range st.Fields {
+				fields[f.Name] = f
+			}
+
+			cfgsDef := schema.Definitions[fields["cfgs"].SchemaID]
+			constrained, ok := cfgsDef.Shape.(ir.ConstrainedShape)
+			if !ok {
+				t.Fatalf("%s.cfgs shape = %T, want ir.ConstrainedShape", defID, cfgsDef.Shape)
+			}
+			wantRules := []ir.ConstraintRule{ir.MinFieldsRule{Kind: "min-fields", Count: 1}}
+			if diff := cmp.Diff(wantRules, constrained.Rules); diff != "" {
+				t.Fatalf("%s.cfgs rules mismatch (-want +got):\n%s", defID, diff)
+			}
+			if _, ok := schema.Definitions[constrained.Inner].Shape.(ir.MapShape); !ok {
+				t.Fatalf("%s.cfgs inner = %T, want ir.MapShape", defID, schema.Definitions[constrained.Inner].Shape)
+			}
+
+			entriesDef := schema.Definitions[fields["entries"].SchemaID]
+			listShape, ok := entriesDef.Shape.(ir.ListShape)
+			if !ok || listShape.Rules == nil || listShape.Rules.MinLen == nil || *listShape.Rules.MinLen != 1 {
+				t.Fatalf("%s.entries = %#v, want ListShape with MinLen=1", defID, entriesDef.Shape)
+			}
+		}
+
+		// Verify meta carries both MinFields and MaxFields rules.
+		base, ok := schema.Definitions["strict.#Base"].Shape.(ir.StructShape)
+		if !ok {
+			t.Fatalf("strict.#Base shape = %T, want ir.StructShape", schema.Definitions["strict.#Base"].Shape)
+		}
+		var metaID, onlyMinID string
+		for _, f := range base.Fields {
+			switch f.Name {
+			case "meta":
+				metaID = f.SchemaID
+			case "onlyMin":
+				onlyMinID = f.SchemaID
+			}
+		}
+		metaShape, ok := schema.Definitions[metaID].Shape.(ir.ConstrainedShape)
+		if !ok {
+			t.Fatalf("meta shape = %T, want ir.ConstrainedShape", schema.Definitions[metaID].Shape)
+		}
+		wantMeta := []ir.ConstraintRule{
+			ir.MinFieldsRule{Kind: "min-fields", Count: 1},
+			ir.MaxFieldsRule{Kind: "max-fields", Count: 8},
+		}
+		if diff := cmp.Diff(wantMeta, metaShape.Rules); diff != "" {
+			t.Fatalf("meta rules mismatch (-want +got):\n%s", diff)
+		}
+		onlyMinShape, ok := schema.Definitions[onlyMinID].Shape.(ir.ConstrainedShape)
+		if !ok || len(onlyMinShape.Rules) != 1 {
+			t.Fatalf("onlyMin shape = %#v, want ConstrainedShape with 1 rule", schema.Definitions[onlyMinID].Shape)
+		}
+	})
+
+	t.Run("conflicting struct MinFields and MaxFields fails", func(t *testing.T) {
+		t.Parallel()
+		src := heredoc.Doc(`
+			package conflict
+			import "struct"
+			#Bad: {
+				m: { [string]: int } & struct.MinFields(5) & struct.MaxFields(2)
+			}
+		`)
+		if _, err := extract.Source(t.Context(), "conflict.cue", src); err == nil {
+			t.Fatalf("expected conflicting struct bounds error, got nil")
+		}
+	})
 }
