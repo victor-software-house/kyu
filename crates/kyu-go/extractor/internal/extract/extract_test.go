@@ -1240,8 +1240,13 @@ func TestDispatchBoundsAndErrors(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Source failed: %v", err)
 		}
-		if len(schema.Diagnostics) != 0 {
-			t.Fatalf("expected 0 diagnostics, got %+v", schema.Diagnostics)
+		if len(schema.Diagnostics) == 0 {
+			t.Fatalf("expected unsupported_constraint warnings for non-regex map key and unresolved comprehension, got 0")
+		}
+		for _, diag := range schema.Diagnostics {
+			if diag.Code != "kyu.go.unsupported_constraint" || diag.Severity != ir.SeverityWarning {
+				t.Fatalf("unexpected diagnostic: %+v", diag)
+			}
 		}
 
 		for _, defID := range []string{"strict.#Base", "strict.#BaseStrict"} {
@@ -1307,15 +1312,163 @@ func TestDispatchBoundsAndErrors(t *testing.T) {
 
 	t.Run("conflicting struct MinFields and MaxFields fails", func(t *testing.T) {
 		t.Parallel()
+		cases := []struct {
+			name string
+			src  string
+		}{
+			{
+				name: "min exceeds max",
+				src: heredoc.Doc(`
+					package conflict
+					import "struct"
+					#Bad: {
+						m: { [string]: int } & struct.MinFields(5) & struct.MaxFields(2)
+					}
+				`),
+			},
+			{
+				name: "declared fields exceed max",
+				src: heredoc.Doc(`
+					package conflict
+					import "struct"
+					#Bad: {
+						m: { a: 1, b: 2 } & struct.MaxFields(1)
+					}
+				`),
+			},
+			{
+				name: "closed struct fewer fields than min",
+				src: heredoc.Doc(`
+					package conflict
+					import "struct"
+					#Bad: { a?: int } & struct.MinFields(2)
+				`),
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				if _, err := extract.Source(t.Context(), "conflict.cue", tc.src); err == nil {
+					t.Fatalf("expected struct bounds error, got nil")
+				}
+			})
+		}
+	})
+
+	t.Run("struct conjunction preserves closedness and handles disjunction operands", func(t *testing.T) {
+		t.Parallel()
 		src := heredoc.Doc(`
-			package conflict
+			package rules
 			import "struct"
-			#Bad: {
-				m: { [string]: int } & struct.MinFields(5) & struct.MaxFields(2)
-			}
+
+			#ClosedMin: { a?: int, b?: string } & struct.MinFields(1)
+			#UnionMin: ({ a!: int } | { b!: string }) & struct.MinFields(1)
 		`)
-		if _, err := extract.Source(t.Context(), "conflict.cue", src); err == nil {
-			t.Fatalf("expected conflicting struct bounds error, got nil")
+		schema, err := extract.Source(t.Context(), "struct_conj_edge.cue", src)
+		if err != nil {
+			t.Fatalf("Source failed: %v", err)
+		}
+		if len(schema.Diagnostics) != 0 {
+			t.Fatalf("expected 0 diagnostics, got %+v", schema.Diagnostics)
+		}
+
+		closedMin, ok := schema.Definitions["rules.#ClosedMin"].Shape.(ir.ConstrainedShape)
+		if !ok {
+			t.Fatalf("#ClosedMin shape = %T, want ir.ConstrainedShape", schema.Definitions["rules.#ClosedMin"].Shape)
+		}
+		closedInner, ok := schema.Definitions[closedMin.Inner].Shape.(ir.StructShape)
+		if !ok {
+			t.Fatalf("#ClosedMin inner = %T, want ir.StructShape", schema.Definitions[closedMin.Inner].Shape)
+		}
+		if closedInner.Openness != ir.OpennessClosed {
+			t.Fatalf("#ClosedMin inner openness = %q, want %q", closedInner.Openness, ir.OpennessClosed)
+		}
+
+		unionMin, ok := schema.Definitions["rules.#UnionMin"].Shape.(ir.ConstrainedShape)
+		if !ok {
+			t.Fatalf("#UnionMin shape = %T, want ir.ConstrainedShape", schema.Definitions["rules.#UnionMin"].Shape)
+		}
+		disj, ok := schema.Definitions[unionMin.Inner].Shape.(ir.DisjunctionShape)
+		if !ok || len(disj.Branches) != 2 {
+			t.Fatalf("#UnionMin inner = %#v, want 2-branch DisjunctionShape", schema.Definitions[unionMin.Inner].Shape)
+		}
+	})
+
+	t.Run("bottom pattern and non-exact key pattern warn instead of aborting or silently dropping", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name          string
+			src           string
+			wantWarnCount int
+			wantKeyRegex  string
+		}{
+			{
+				name: "bottom pattern forbids prefix keys",
+				src: heredoc.Doc(`
+					package pats
+					#Obj: {
+						name: string
+						[=~"^_"]: _|_
+					}
+				`),
+				wantWarnCount: 1,
+			},
+			{
+				name: "regex conjunction loses second regex and warns",
+				src: heredoc.Doc(`
+					package pats
+					#Obj: {
+						[=~"^a" & =~"z$"]: int
+					}
+				`),
+				wantWarnCount: 1,
+				wantKeyRegex:  "^a",
+			},
+			{
+				name: "disjunction key pattern warns",
+				src: heredoc.Doc(`
+					package pats
+					#Obj: {
+						["a" | "b"]: int
+					}
+				`),
+				wantWarnCount: 1,
+			},
+			{
+				name: "exact single regex key pattern emits no warning",
+				src: heredoc.Doc(`
+					package pats
+					#Obj: {
+						[=~"^[a-z]+$"]: int
+					}
+				`),
+				wantWarnCount: 0,
+				wantKeyRegex:  "^[a-z]+$",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				schema, err := extract.Source(t.Context(), "pats.cue", tc.src)
+				if err != nil {
+					t.Fatalf("Source failed: %v", err)
+				}
+				warnCount := 0
+				for _, diag := range schema.Diagnostics {
+					if diag.Code == "kyu.go.unsupported_constraint" {
+						warnCount++
+					}
+				}
+				if warnCount != tc.wantWarnCount {
+					t.Fatalf("unsupported_constraint count = %d, want %d (diagnostics: %+v)", warnCount, tc.wantWarnCount, schema.Diagnostics)
+				}
+				if tc.wantKeyRegex != "" {
+					mp, ok := schema.Definitions["pats.#Obj"].Shape.(ir.MapShape)
+					if !ok || mp.KeyPattern != tc.wantKeyRegex {
+						t.Fatalf("shape = %#v, want MapShape with KeyPattern=%q", schema.Definitions["pats.#Obj"].Shape, tc.wantKeyRegex)
+					}
+				}
+			})
 		}
 	})
 }

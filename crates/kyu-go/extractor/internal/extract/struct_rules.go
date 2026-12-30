@@ -37,7 +37,7 @@ func (b *structFieldBounds) toRules() []ir.ConstraintRule {
 	return rules
 }
 
-func (l *lowerer) tryLowerStructConjunction(pathID string, args []cue.Value) (loweredValue, bool, error) {
+func (l *lowerer) tryLowerStructConjunction(pathID string, whole cue.Value, args []cue.Value) (loweredValue, bool, error) {
 	terms, err := l.flattenStructTerms(args, 0, make(map[string]struct{}))
 	if err != nil {
 		return loweredValue{}, true, err
@@ -92,7 +92,15 @@ func (l *lowerer) tryLowerStructConjunction(pathID string, args []cue.Value) (lo
 			}
 			structTerm = unified
 		}
-		lowered, err := l.lowerStruct(pathID, structTerm)
+		var lowered loweredValue
+		if disj, isDisj := unwrapStructDisjunction(structTerm); isDisj {
+			lowered, err = l.lowerValue(pathID+".$inner", disj, collapseStandalone)
+		} else {
+			if err := validateStructBounds(structTerm, whole.IsClosed(), bounds); err != nil {
+				return loweredValue{}, true, cueErr("kyu.go.eval_error", err)
+			}
+			lowered, err = l.lowerStruct(pathID, structTerm)
+		}
 		if err != nil {
 			return loweredValue{}, true, err
 		}
@@ -103,6 +111,13 @@ func (l *lowerer) tryLowerStructConjunction(pathID string, args []cue.Value) (lo
 			Openness: ir.OpennessOpen,
 			Fields:   []ir.StructField{},
 		}
+	}
+	if st, ok := innerShape.(ir.StructShape); ok && whole.IsClosed() {
+		st.Openness = ir.OpennessClosed
+		if len(st.Patterns) > 0 {
+			st.Openness = ir.OpennessClosedWithPattern
+		}
+		innerShape = st
 	}
 	for _, term := range unsupported {
 		l.warnUnsupportedConstraint(term)
@@ -246,19 +261,84 @@ func patternChildID(pathID string, idx int) string {
 	return fmt.Sprintf("%s.$entry%d", pathID, idx)
 }
 
-func extractKeyPattern(pat cue.Value) string {
+func unwrapStructDisjunction(v cue.Value) (cue.Value, bool) {
+	if op, args := v.Expr(); op == cue.OrOp && len(args) > 1 {
+		return v, true
+	}
+	resolved := cue.Dereference(v)
+	if op, args := resolved.Expr(); op == cue.OrOp && len(args) > 1 {
+		return resolved, true
+	}
+	return cue.Value{}, false
+}
+
+func validateStructBounds(v cue.Value, closed bool, bounds structFieldBounds) error {
+	if bounds.minFields == nil && bounds.maxFields == nil {
+		return nil
+	}
+	iter, err := v.Fields(cue.Definitions(false), cue.Optional(true), cue.Patterns(true))
+	if err != nil {
+		return fmt.Errorf("iterate struct fields for bounds check: %w", err)
+	}
+	var (
+		present    uint64
+		total      uint64
+		hasPattern bool
+	)
+	for iter.Next() {
+		ct := iter.Selector().ConstraintType()
+		if ct == cue.PatternConstraint {
+			hasPattern = true
+			continue
+		}
+		total++
+		if ct != cue.OptionalConstraint {
+			present++
+		}
+	}
+	if !hasPattern && v.LookupPath(cue.MakePath(cue.AnyString)).Exists() {
+		hasPattern = true
+	}
+	if bounds.maxFields != nil && present > *bounds.maxFields {
+		return fmt.Errorf(
+			"struct declares %d fields, exceeding struct.MaxFields(%d)",
+			present, *bounds.maxFields,
+		)
+	}
+	if closed && !hasPattern && bounds.minFields != nil && total < *bounds.minFields {
+		return fmt.Errorf(
+			"closed struct declares at most %d fields, fewer than struct.MinFields(%d)",
+			total, *bounds.minFields,
+		)
+	}
+	return nil
+}
+
+func extractKeyPattern(pat cue.Value) (string, bool) {
 	op, args := pat.Expr()
 	if op == cue.RegexMatchOp && len(args) == 1 {
 		if s, err := args[0].String(); err == nil {
-			return s
+			return s, true
 		}
 	}
 	if op == cue.AndOp {
+		regex, exact := "", true
 		for _, arg := range flattenOp(cue.AndOp, args) {
-			if regex := extractKeyPattern(arg); regex != "" {
-				return regex
+			next, ok := extractKeyPattern(arg)
+			exact = exact && ok
+			if next == "" {
+				continue
 			}
+			if regex != "" && regex != next {
+				exact = false
+				continue
+			}
+			regex = next
 		}
+		return regex, exact
 	}
-	return ""
+	if op == cue.NoOp && pat.IncompleteKind() == cue.TopKind && pat.Err() == nil {
+		return "", true
+	}
+	return "", op == cue.NoOp && pat.IncompleteKind() == cue.StringKind && !pat.IsConcrete()
 }

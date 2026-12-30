@@ -243,7 +243,7 @@ func (l *lowerer) lowerValue(pathID string, v cue.Value, mode collapseMode) (low
 		}
 	}
 	if op == cue.AndOp && len(args) > 1 && (v.IncompleteKind() == cue.BottomKind || v.IncompleteKind()&cue.StructKind != 0) {
-		if lowered, handled, err := l.tryLowerStructConjunction(pathID, args); handled || err != nil {
+		if lowered, handled, err := l.tryLowerStructConjunction(pathID, v, args); handled || err != nil {
 			if err == nil && lowered.defaultLiteral == nil {
 				lowered.defaultLiteral = attachedDefault
 			}
@@ -253,6 +253,12 @@ func (l *lowerer) lowerValue(pathID string, v cue.Value, mode collapseMode) (low
 
 	if err := v.Err(); err != nil {
 		if v.Validate(cue.Concrete(false)) == nil && canLowerAsStruct(v) {
+			l.schema.Diagnostics = append(l.schema.Diagnostics, ir.DiagnosticEntry{
+				Code:     "kyu.go.unsupported_constraint",
+				Severity: ir.SeverityWarning,
+				Message:  fmt.Sprintf("unresolved struct comprehension is not represented in IR: %v", err),
+				Span:     spanFromPos(v.Pos()),
+			})
 			lowered, structErr := l.lowerStruct(pathID, v)
 			if structErr == nil && lowered.defaultLiteral == nil {
 				lowered.defaultLiteral = attachedDefault
@@ -994,14 +1000,22 @@ func (l *lowerer) lowerStruct(pathID string, v cue.Value) (loweredValue, error) 
 		ct := sel.ConstraintType()
 		fv := iter.Value()
 		if ct == cue.PatternConstraint {
+			if fv.IncompleteKind() == cue.BottomKind && fv.Validate(cue.Concrete(false)) != nil {
+				l.warnUnsupportedConstraint(sel.Pattern())
+				continue
+			}
 			entryID := patternChildID(pathID, len(patterns))
 			lowered, err := l.lowerValue(entryID, fv, collapseStandalone)
 			if err != nil {
 				return loweredValue{}, err
 			}
+			keyPattern, exact := extractKeyPattern(sel.Pattern())
+			if !exact {
+				l.warnUnsupportedConstraint(sel.Pattern())
+			}
 			entrySchema := l.registerOrRef(entryID, "Entry", lowered.shape)
 			patterns = append(patterns, ir.PatternConstraint{
-				KeyPattern:  extractKeyPattern(sel.Pattern()),
+				KeyPattern:  keyPattern,
 				EntrySchema: entrySchema,
 			})
 			continue
