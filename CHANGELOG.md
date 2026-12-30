@@ -1,5 +1,9 @@
 # Changelog
 
+## kyu [0.0.3](https://github.com/victor-software-house/kyu/compare/v0.0.2...v0.0.3) - 2026-12-30
+
+- Warn with `kyu.go.unsupported_constraint` when multi-kind checks fall back to `AnyShape` ([`4318125`](https://github.com/victor-software-house/kyu/commit/4318125111be87ffed83bd5f88af0a40c1dd214f)).
+
 ## kyu [0.0.2](https://github.com/victor-software-house/kyu/compare/v0.0.1...v0.0.2) - 2026-12-30
 
 - Upgrade `ctl-core` to `0.9.0-rc.31`.
