@@ -4,7 +4,7 @@ exclude = ["codegen"]
 resolver = "3"
 
 [workspace.package]
-version = "0.0.2"
+version = "0.0.3"
 edition = "2024"
 rust-version = "1.101.0"
 license = "MIT"
@@ -12,13 +12,13 @@ repository = "https://github.com/victor-software-house/kyu"
 readme = "README.md"
 
 [workspace.dependencies]
-kyu-ir = { path = "crates/kyu-ir", version = "=0.0.2", default-features = false }
-kyu-config = { path = "crates/kyu-config", version = "=0.0.2", default-features = false }
-kyu-pure = { path = "crates/kyu-pure", version = "=0.0.2", default-features = false }
-kyu-go = { path = "crates/kyu-go", version = "=0.0.2", default-features = false }
-kyu-extract = { path = "crates/kyu-extract", version = "=0.0.2", default-features = false }
-kyu-emit = { path = "crates/kyu-emit", version = "=0.0.2", default-features = false }
-kyu-macros = { path = "crates/kyu-macros", version = "=0.0.2", default-features = false }
+kyu-ir = { path = "crates/kyu-ir", version = "=0.0.3", default-features = false }
+kyu-config = { path = "crates/kyu-config", version = "=0.0.3", default-features = false }
+kyu-pure = { path = "crates/kyu-pure", version = "=0.0.3", default-features = false }
+kyu-go = { path = "crates/kyu-go", version = "=0.0.3", default-features = false }
+kyu-extract = { path = "crates/kyu-extract", version = "=0.0.3", default-features = false }
+kyu-emit = { path = "crates/kyu-emit", version = "=0.0.3", default-features = false }
+kyu-macros = { path = "crates/kyu-macros", version = "=0.0.3", default-features = false }
 
 anyhow = { version = "1.0.105", default-features = false, features = ["std"] }
 bok = { version = "0.0.5", default-features = false }
