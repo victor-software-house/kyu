@@ -1013,4 +1013,113 @@ func TestDispatchBoundsAndErrors(t *testing.T) {
 			t.Fatalf("expected kyu.go.unsupported_constraint warning for open tuple list.MaxItems(3), got %+v", schema.Diagnostics)
 		}
 	})
+
+	t.Run("multi-kind validator conjunctions emit unsupported_constraint diagnostics", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name          string
+			src           string
+			wantAnyShape  bool
+			wantWarnCount int
+		}{
+			{
+				name: "direct matchN conjunction",
+				src: heredoc.Doc(`
+					package rules
+					#Cfg: {
+						val: matchN(1, [int, string]) & matchN(1, [string, bool])
+					}
+				`),
+				wantAnyShape:  true,
+				wantWarnCount: 2,
+			},
+			{
+				name: "referenced matchN conjunction",
+				src: heredoc.Doc(`
+					package rules
+					#M1: matchN(1, [int, string])
+					#M2: matchN(1, [string, bool])
+					#Cfg: {
+						val: #M1 & #M2
+					}
+				`),
+				wantAnyShape:  true,
+				wantWarnCount: 4, // #M1, #M2, and both terms inside #Cfg.val
+			},
+			{
+				name: "hidden referenced matchN conjunction",
+				src: heredoc.Doc(`
+					package rules
+					_m1: matchN(1, [int, string])
+					_m2: matchN(1, [string, bool])
+					#Cfg: {
+						val: _m1 & _m2
+					}
+				`),
+				wantAnyShape:  true,
+				wantWarnCount: 2,
+			},
+			{
+				name: "mixed matchN and exact-list validator warns once per term",
+				src: heredoc.Doc(`
+					package rules
+					import "list"
+					#Cfg: {
+						val: matchN(1, [int, string]) & list.IsSortedStrings()
+					}
+				`),
+				wantAnyShape:  false,
+				wantWarnCount: 2,
+			},
+			{
+				name: "multi-kind disjunction and matchN validator warns before AnyShape",
+				src: heredoc.Doc(`
+					package rules
+					#Cfg: {
+						val: (int | string) & matchN(1, [string, bool])
+					}
+				`),
+				wantAnyShape:  true,
+				wantWarnCount: 2,
+			},
+			{
+				name: "disjunction narrowed to single scalar emits no warning",
+				src: heredoc.Doc(`
+					package rules
+					#Cfg: {
+						val: (int | string) & (string | bool)
+					}
+				`),
+				wantAnyShape:  false,
+				wantWarnCount: 0,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				schema, err := extract.Source(t.Context(), "multikind_conj.cue", tc.src)
+				if err != nil {
+					t.Fatalf("Source failed: %v", err)
+				}
+				cfg, ok := schema.Definitions["rules.#Cfg"].Shape.(ir.StructShape)
+				if !ok || len(cfg.Fields) != 1 {
+					t.Fatalf("unexpected #Cfg shape: %#v", schema.Definitions["rules.#Cfg"].Shape)
+				}
+				valShape := schema.Definitions[cfg.Fields[0].SchemaID].Shape
+				_, isAny := valShape.(ir.AnyShape)
+				if isAny != tc.wantAnyShape {
+					t.Fatalf("AnyShape = %v, want %v (got %#v)", isAny, tc.wantAnyShape, valShape)
+				}
+				warnCount := 0
+				for _, diag := range schema.Diagnostics {
+					if diag.Code == "kyu.go.unsupported_constraint" {
+						warnCount++
+					}
+				}
+				if warnCount != tc.wantWarnCount {
+					t.Fatalf("unsupported_constraint count = %d, want %d (diagnostics: %+v)", warnCount, tc.wantWarnCount, schema.Diagnostics)
+				}
+			})
+		}
+	})
 }

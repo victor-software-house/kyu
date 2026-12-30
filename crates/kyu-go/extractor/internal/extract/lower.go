@@ -267,12 +267,7 @@ func (l *lowerer) lowerValue(pathID string, v cue.Value, mode collapseMode) (low
 		}
 	}
 	if op == cue.CallOp && v.Kind() != cue.ListKind && v.IncompleteKind()&cue.ListKind != 0 {
-		l.schema.Diagnostics = append(l.schema.Diagnostics, ir.DiagnosticEntry{
-			Code:     "kyu.go.unsupported_constraint",
-			Severity: ir.SeverityWarning,
-			Message:  fmt.Sprintf("constraint %v is not represented in IR", v),
-			Span:     spanFromPos(v.Pos()),
-		})
+		l.warnUnsupportedConstraint(v)
 		if v.IncompleteKind() == cue.ListKind {
 			anyID := l.registerOrRef(pathID+".$elem", "Item", ir.AnyShape{Kind: "any"})
 			return loweredValue{
@@ -328,6 +323,15 @@ func (l *lowerer) lowerByKind(pathID string, v cue.Value) (loweredValue, error) 
 	}
 }
 
+func (l *lowerer) warnUnsupportedConstraint(term cue.Value) {
+	l.schema.Diagnostics = append(l.schema.Diagnostics, ir.DiagnosticEntry{
+		Code:     "kyu.go.unsupported_constraint",
+		Severity: ir.SeverityWarning,
+		Message:  fmt.Sprintf("constraint %v is not represented in IR", term),
+		Span:     spanFromPos(term.Pos()),
+	})
+}
+
 func (l *lowerer) tryLowerConjunction(pathID string, whole cue.Value, args []cue.Value) (loweredValue, bool, error) {
 	if whole.IncompleteKind() == cue.StructKind {
 		lowered, err := l.lowerStruct(pathID, whole)
@@ -346,18 +350,17 @@ func (l *lowerer) tryLowerConjunction(pathID string, whole cue.Value, args []cue
 				}
 				if tryLowerStdlibListTerm(term, termOp, termArgs) != nil ||
 					(termOp == cue.CallOp && term.IncompleteKind()&cue.ListKind != 0) {
-					l.schema.Diagnostics = append(l.schema.Diagnostics, ir.DiagnosticEntry{
-						Code:     "kyu.go.unsupported_constraint",
-						Severity: ir.SeverityWarning,
-						Message:  fmt.Sprintf("constraint %v is not represented in IR", term),
-						Span:     spanFromPos(term.Pos()),
-					})
+					l.warnUnsupportedConstraint(term)
 				}
 			}
 		}
 		return loweredValue{}, false, nil
 	}
 
+	terms, err := l.flattenConjunctionTerms(args, 0, make(map[string]struct{}))
+	if err != nil {
+		return loweredValue{}, true, err
+	}
 	var (
 		hasScalar   bool
 		scalar      ir.Scalar
@@ -365,24 +368,20 @@ func (l *lowerer) tryLowerConjunction(pathID string, whole cue.Value, args []cue
 		strRules    *ir.StringRules
 		unsupported []cue.Value
 	)
-	for _, term := range flattenOp(cue.AndOp, args) {
+	for _, term := range terms {
 		termOp, termArgs := term.Expr()
-		if shape, ok := tryLowerUnaryOp(termOp, termArgs); ok {
-			if prim, ok := shape.(ir.PrimitiveShape); ok {
-				scalar = mergeScalar(scalar, hasScalar, prim.Scalar)
-				hasScalar = true
-				bounds = mergeNumericBounds(bounds, prim.NumericBounds)
-				strRules = mergeStringRules(strRules, prim.StringRules)
-				continue
-			}
+		if prim, ok := tryLowerUnaryPrimitive(termOp, termArgs); ok {
+			scalar = mergeScalar(scalar, hasScalar, prim.Scalar)
+			hasScalar = true
+			bounds = mergeNumericBounds(bounds, prim.NumericBounds)
+			strRules = mergeStringRules(strRules, prim.StringRules)
+			continue
 		}
-		if termOp == cue.CallOp && len(termArgs) >= 2 {
-			if rule := tryLowerStdlibStringCall(termArgs); rule != nil {
-				scalar = mergeScalar(scalar, hasScalar, ir.ScalarString)
-				hasScalar = true
-				strRules = mergeStringRules(strRules, rule)
-				continue
-			}
+		if rule := tryLowerStdlibStringTerm(termOp, termArgs); rule != nil {
+			scalar = mergeScalar(scalar, hasScalar, ir.ScalarString)
+			hasScalar = true
+			strRules = mergeStringRules(strRules, rule)
+			continue
 		}
 		if s, ok := scalarFromKind(term.IncompleteKind()); ok {
 			scalar = mergeScalar(scalar, hasScalar, s)
@@ -393,14 +392,10 @@ func (l *lowerer) tryLowerConjunction(pathID string, whole cue.Value, args []cue
 		}
 	}
 
-	if hasScalar {
+	_, isWholeScalar := scalarFromKind(whole.IncompleteKind())
+	if hasScalar || !isWholeScalar {
 		for _, term := range unsupported {
-			l.schema.Diagnostics = append(l.schema.Diagnostics, ir.DiagnosticEntry{
-				Code:     "kyu.go.unsupported_constraint",
-				Severity: ir.SeverityWarning,
-				Message:  fmt.Sprintf("constraint %v is not represented in IR", term),
-				Span:     spanFromPos(term.Pos()),
-			})
+			l.warnUnsupportedConstraint(term)
 		}
 	}
 
@@ -415,6 +410,73 @@ func (l *lowerer) tryLowerConjunction(pathID string, whole cue.Value, args []cue
 		}, true, nil
 	}
 	return loweredValue{}, false, nil
+}
+
+func (l *lowerer) flattenConjunctionTerms(args []cue.Value, depth int, visited map[string]struct{}) ([]cue.Value, error) {
+	var out []cue.Value
+	for _, arg := range args {
+		if err := checkDeadline(l.ctx); err != nil {
+			return nil, err
+		}
+		if depth >= maxLowerDepth {
+			out = append(out, arg)
+			continue
+		}
+		op, sub := arg.Expr()
+		if op == cue.AndOp && len(sub) > 1 {
+			nested, err := l.flattenConjunctionTerms(sub, depth+1, visited)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, nested...)
+			continue
+		}
+		if expanded, ok, err := l.expandConjunctionRef(arg, depth, visited); ok || err != nil {
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, expanded...)
+			continue
+		}
+		out = append(out, arg)
+	}
+	return out, nil
+}
+
+func (l *lowerer) expandConjunctionRef(arg cue.Value, depth int, visited map[string]struct{}) ([]cue.Value, bool, error) {
+	refRoot, refPath := arg.ReferencePath()
+	if !refRoot.Exists() || len(refPath.Selectors()) == 0 {
+		return nil, false, nil
+	}
+	key := refVisitKey(refRoot, refPath)
+	if _, seen := visited[key]; seen {
+		return nil, true, nil
+	}
+	visited[key] = struct{}{}
+
+	target := cue.Dereference(arg)
+	if !target.Exists() {
+		target = refRoot.LookupPath(refPath)
+	}
+	if !target.Exists() {
+		return nil, false, nil
+	}
+	targetOp, targetSub := target.Expr()
+	if targetOp == cue.AndOp && len(targetSub) > 1 {
+		nested, err := l.flattenConjunctionTerms(targetSub, depth+1, visited)
+		return nested, true, err
+	}
+	if tRoot, tPath := target.ReferencePath(); tRoot.Exists() && len(tPath.Selectors()) > 0 {
+		nested, err := l.flattenConjunctionTerms([]cue.Value{target}, depth+1, visited)
+		return nested, true, err
+	}
+	if targetOp == cue.CallOp {
+		return []cue.Value{target}, true, nil
+	}
+	if _, ok := tryLowerUnaryOp(targetOp, targetSub); ok {
+		return []cue.Value{target}, true, nil
+	}
+	return nil, false, nil
 }
 
 func (l *lowerer) tryLowerListConjunction(pathID string, args []cue.Value) (loweredValue, bool, error) {
@@ -459,7 +521,7 @@ func (l *lowerer) tryLowerListConjunction(pathID string, args []cue.Value) (lowe
 	if listRules == nil && len(unsupported) == 0 {
 		return loweredValue{}, false, nil
 	}
-	if !hasList && listRules == nil && !allExactListKind(unsupported) {
+	if !hasList && listRules == nil && !anyExactListKind(unsupported) {
 		return loweredValue{}, false, nil
 	}
 	var lowered loweredValue
@@ -484,26 +546,18 @@ func (l *lowerer) tryLowerListConjunction(pathID string, args []cue.Value) (lowe
 		))
 	}
 	for _, term := range unsupported {
-		l.schema.Diagnostics = append(l.schema.Diagnostics, ir.DiagnosticEntry{
-			Code:     "kyu.go.unsupported_constraint",
-			Severity: ir.SeverityWarning,
-			Message:  fmt.Sprintf("constraint %v is not represented in IR", term),
-			Span:     spanFromPos(term.Pos()),
-		})
+		l.warnUnsupportedConstraint(term)
 	}
 	return loweredValue{shape: ls}, true, nil
 }
 
-func allExactListKind(values []cue.Value) bool {
-	if len(values) == 0 {
-		return false
-	}
+func anyExactListKind(values []cue.Value) bool {
 	for _, v := range values {
-		if v.IncompleteKind() != cue.ListKind {
-			return false
+		if v.IncompleteKind() == cue.ListKind {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 func (l *lowerer) flattenListTerms(args []cue.Value, depth int, visited map[string]struct{}) ([]cue.Value, error) {
@@ -601,6 +655,22 @@ func tryLowerStdlibListTerm(term cue.Value, op cue.Op, args []cue.Value) *ir.Lis
 		return &ir.ListRules{Unique: true}
 	}
 	return nil
+}
+
+func tryLowerUnaryPrimitive(op cue.Op, args []cue.Value) (ir.PrimitiveShape, bool) {
+	shape, ok := tryLowerUnaryOp(op, args)
+	if !ok {
+		return ir.PrimitiveShape{}, false
+	}
+	prim, ok := shape.(ir.PrimitiveShape)
+	return prim, ok
+}
+
+func tryLowerStdlibStringTerm(op cue.Op, args []cue.Value) *ir.StringRules {
+	if op != cue.CallOp || len(args) < 2 {
+		return nil
+	}
+	return tryLowerStdlibStringCall(args)
 }
 
 func tryLowerStdlibStringCall(args []cue.Value) *ir.StringRules {
