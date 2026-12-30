@@ -392,9 +392,10 @@ func (l *lowerer) tryLowerConjunction(pathID string, whole cue.Value, args []cue
 		}
 	}
 
-	_, isWholeScalar := scalarFromKind(whole.IncompleteKind())
+	wholeKind := whole.IncompleteKind()
+	_, isWholeScalar := scalarFromKind(wholeKind)
 	for _, term := range unsupported {
-		if hasScalar || !isWholeScalar || !isPlainKindDisjunction(term, 0) {
+		if hasScalar || !isWholeScalar || !isPlainKindDisjunction(term, wholeKind, 0) {
 			l.warnUnsupportedConstraint(term)
 		}
 	}
@@ -657,7 +658,7 @@ func tryLowerStdlibListTerm(term cue.Value, op cue.Op, args []cue.Value) *ir.Lis
 	return nil
 }
 
-func isPlainKindDisjunction(v cue.Value, depth int) bool {
+func isPlainKindDisjunction(v cue.Value, wholeKind cue.Kind, depth int) bool {
 	if depth >= maxLowerDepth {
 		return false
 	}
@@ -667,14 +668,14 @@ func isPlainKindDisjunction(v cue.Value, depth int) bool {
 		return false
 	}
 	for _, arg := range args {
-		if !isPlainKindBranch(arg, depth+1) {
+		if !isPlainKindBranch(arg, wholeKind, depth+1) {
 			return false
 		}
 	}
 	return true
 }
 
-func isPlainKindBranch(v cue.Value, depth int) bool {
+func isPlainKindBranch(v cue.Value, wholeKind cue.Kind, depth int) bool {
 	if depth >= maxLowerDepth {
 		return false
 	}
@@ -682,10 +683,13 @@ func isPlainKindBranch(v cue.Value, depth int) bool {
 	op, args := d.Expr()
 	if op == cue.OrOp && len(args) >= 2 {
 		for _, arg := range args {
-			if !isPlainKindBranch(arg, depth+1) {
+			if !isPlainKindBranch(arg, wholeKind, depth+1) {
 				return false
 			}
 		}
+		return true
+	}
+	if d.IncompleteKind()&wholeKind == cue.BottomKind {
 		return true
 	}
 	if op != cue.NoOp || d.IsConcrete() {

@@ -1139,6 +1139,31 @@ func TestDispatchBoundsAndErrors(t *testing.T) {
 				wantAnyShape:  false,
 				wantWarnCount: 1,
 			},
+			{
+				name: "nullable union narrowed to scalar emits no warning",
+				src: heredoc.Doc(`
+					package rules
+					#Cfg: {
+						val: (null | string) & (string | bool)
+					}
+				`),
+				wantAnyShape:  false,
+				wantWarnCount: 0,
+			},
+			{
+				name: "nested referenced plain-kind union narrowed to scalar emits no warning",
+				src: heredoc.Doc(`
+					package rules
+					#X: int
+					#A: #X | string
+					#B: string | bool
+					#Cfg: {
+						val: #A & #B
+					}
+				`),
+				wantAnyShape:  false,
+				wantWarnCount: 0,
+			},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
