@@ -1,5 +1,10 @@
 # Changelog
 
+## kyu [0.0.2](https://github.com/victor-software-house/kyu/compare/v0.0.1...v0.0.2) - 2026-12-30
+
+- Upgrade `ctl-core` to `0.9.0-rc.31`.
+  `kyu skill` now drops the repeated blurb below its title ([`e4c9752`](https://github.com/victor-software-house/kyu/commit/e4c975258b11fe544678e6c4b9938ce1810038af)).
+
 ## kyu [0.0.1](https://github.com/victor-software-house/kyu/compare/v0.0.1-rc.3...v0.0.1) - 2026-12-29
 
 ### Added
