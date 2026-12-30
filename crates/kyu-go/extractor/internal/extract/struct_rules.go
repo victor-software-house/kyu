@@ -1,6 +1,7 @@
 package extract
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -63,7 +64,8 @@ func (l *lowerer) tryLowerStructConjunction(pathID string, whole cue.Value, args
 			unsupported = append(unsupported, term)
 			continue
 		}
-		if term.IncompleteKind() == cue.StructKind && term.Err() == nil {
+		if (term.IncompleteKind() == cue.StructKind && term.Err() == nil) ||
+			(term.Validate(cue.Concrete(false)) == nil && canLowerAsStruct(term)) {
 			structTerms = append(structTerms, term)
 			continue
 		}
@@ -82,42 +84,13 @@ func (l *lowerer) tryLowerStructConjunction(pathID string, whole cue.Value, args
 			*bounds.minFields, *bounds.maxFields,
 		))
 	}
-	var innerShape ir.Shape
-	if len(structTerms) > 0 {
-		structTerm := structTerms[0]
-		for _, term := range structTerms[1:] {
-			unified := structTerm.Unify(term)
-			if err := unified.Err(); err != nil {
-				return loweredValue{}, true, cueErr("kyu.go.eval_error", err)
-			}
-			structTerm = unified
-		}
-		var lowered loweredValue
-		if disj, isDisj := unwrapStructDisjunction(structTerm); isDisj {
-			lowered, err = l.lowerValue(pathID+".$inner", disj, collapseStandalone)
-		} else {
-			if err := validateStructBounds(structTerm, whole.IsClosed(), bounds); err != nil {
-				return loweredValue{}, true, cueErr("kyu.go.eval_error", err)
-			}
-			lowered, err = l.lowerStruct(pathID, structTerm)
-		}
-		if err != nil {
-			return loweredValue{}, true, err
-		}
-		innerShape = lowered.shape
-	} else {
-		innerShape = ir.StructShape{
-			Kind:     "struct",
-			Openness: ir.OpennessOpen,
-			Fields:   []ir.StructField{},
-		}
+	if whole.IsClosed() && !l.forceClosed {
+		l.forceClosed = true
+		defer func() { l.forceClosed = false }()
 	}
-	if st, ok := innerShape.(ir.StructShape); ok && whole.IsClosed() {
-		st.Openness = ir.OpennessClosed
-		if len(st.Patterns) > 0 {
-			st.Openness = ir.OpennessClosedWithPattern
-		}
-		innerShape = st
+	innerShape, err := l.lowerConjunctionStructs(pathID, whole, structTerms, bounds)
+	if err != nil {
+		return loweredValue{}, true, err
 	}
 	for _, term := range unsupported {
 		l.warnUnsupportedConstraint(term)
@@ -133,6 +106,138 @@ func (l *lowerer) tryLowerStructConjunction(pathID string, whole cue.Value, args
 			Rules: rules,
 		},
 	}, true, nil
+}
+
+func (l *lowerer) lowerConjunctionStructs(
+	pathID string,
+	whole cue.Value,
+	structTerms []cue.Value,
+	bounds structFieldBounds,
+) (ir.Shape, error) {
+	if len(structTerms) == 0 {
+		openness := ir.OpennessOpen
+		if whole.IsClosed() || l.forceClosed {
+			openness = ir.OpennessClosed
+		}
+		return ir.StructShape{
+			Kind:     "struct",
+			Openness: openness,
+			Fields:   []ir.StructField{},
+		}, nil
+	}
+
+	var plainTerms, disjTerms []cue.Value
+	for _, term := range structTerms {
+		if disj, ok := unwrapStructDisjunction(term); ok {
+			disjTerms = append(disjTerms, disj)
+		} else {
+			plainTerms = append(plainTerms, term)
+		}
+	}
+
+	var base cue.Value
+	hasBase := len(plainTerms) > 0
+	if hasBase {
+		base = plainTerms[0]
+		for _, term := range plainTerms[1:] {
+			unified := base.Unify(term)
+			if err := unified.Err(); err != nil && unified.Validate(cue.Concrete(false)) != nil {
+				return nil, cueErr("kyu.go.eval_error", err)
+			}
+			base = unified
+		}
+	}
+
+	if len(disjTerms) == 0 {
+		unresolved := base.Err() != nil && base.Validate(cue.Concrete(false)) == nil
+		if err := validateStructBounds(base, whole.IsClosed() || l.forceClosed, unresolved, bounds); err != nil {
+			return nil, cueErr("kyu.go.eval_error", err)
+		}
+		if unresolved {
+			l.warnUnresolvedComprehension(base, base.Err())
+		}
+		lowered, err := l.lowerStruct(pathID, base)
+		if err != nil {
+			return nil, err
+		}
+		return lowered.shape, nil
+	}
+
+	return l.lowerDistributedStructDisjunction(pathID, whole, base, hasBase, disjTerms, bounds)
+}
+
+func (l *lowerer) lowerDistributedStructDisjunction(
+	pathID string,
+	whole cue.Value,
+	base cue.Value,
+	hasBase bool,
+	disjTerms []cue.Value,
+	bounds structFieldBounds,
+) (ir.Shape, error) {
+	closed := whole.IsClosed() || l.forceClosed
+	var acc []cue.Value
+	if hasBase {
+		acc = []cue.Value{base}
+	}
+	for _, disj := range disjTerms {
+		_, rawArms := disj.Expr()
+		flat := flattenOp(cue.OrOp, rawArms)
+		if len(acc) == 0 {
+			acc = append(acc, flat...)
+			continue
+		}
+		next := make([]cue.Value, 0, len(acc)*len(flat))
+		for _, left := range acc {
+			for _, right := range flat {
+				next = append(next, left.Unify(right))
+			}
+		}
+		acc = next
+	}
+
+	valid := make([]cue.Value, 0, len(acc))
+	var firstErr error
+	for _, arm := range acc {
+		if armErr := arm.Err(); armErr != nil && arm.Validate(cue.Concrete(false)) != nil {
+			if firstErr == nil {
+				firstErr = armErr
+			}
+			continue
+		}
+		unresolved := arm.Err() != nil && arm.Validate(cue.Concrete(false)) == nil
+		if boundErr := validateStructBounds(arm, closed, unresolved, bounds); boundErr != nil {
+			if firstErr == nil {
+				firstErr = boundErr
+			}
+			continue
+		}
+		valid = append(valid, arm)
+	}
+	if len(valid) == 0 {
+		if firstErr == nil {
+			firstErr = errors.New("no disjunction arm satisfies struct bounds")
+		}
+		return nil, cueErr("kyu.go.eval_error", firstErr)
+	}
+	if !hasBase && len(disjTerms) == 1 && len(valid) == len(acc) {
+		lowered, err := l.lowerValue(pathID+".$inner", disjTerms[0], collapseStandalone)
+		if err != nil {
+			return nil, err
+		}
+		return lowered.shape, nil
+	}
+	if len(valid) == 1 {
+		lowered, err := l.lowerValue(pathID+".$inner", valid[0], collapseStandalone)
+		if err != nil {
+			return nil, err
+		}
+		return lowered.shape, nil
+	}
+	lowered, err := l.lowerDisjunction(pathID+".$inner", whole, valid, collapseStandalone)
+	if err != nil {
+		return nil, err
+	}
+	return lowered.shape, nil
 }
 
 func anyExactStructKind(values []cue.Value) bool {
@@ -272,7 +377,7 @@ func unwrapStructDisjunction(v cue.Value) (cue.Value, bool) {
 	return cue.Value{}, false
 }
 
-func validateStructBounds(v cue.Value, closed bool, bounds structFieldBounds) error {
+func validateStructBounds(v cue.Value, closed, unresolved bool, bounds structFieldBounds) error {
 	if bounds.minFields == nil && bounds.maxFields == nil {
 		return nil
 	}
@@ -305,7 +410,7 @@ func validateStructBounds(v cue.Value, closed bool, bounds structFieldBounds) er
 			present, *bounds.maxFields,
 		)
 	}
-	if closed && !hasPattern && bounds.minFields != nil && total < *bounds.minFields {
+	if closed && !hasPattern && !unresolved && bounds.minFields != nil && total < *bounds.minFields {
 		return fmt.Errorf(
 			"closed struct declares at most %d fields, fewer than struct.MinFields(%d)",
 			total, *bounds.minFields,

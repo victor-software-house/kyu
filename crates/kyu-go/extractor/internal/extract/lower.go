@@ -30,12 +30,13 @@ type loweredValue struct {
 }
 
 type lowerer struct {
-	ctx       context.Context
-	pkgName   string
-	root      cue.Value
-	schema    ir.Schema
-	rootNames map[string]struct{}
-	depth     int
+	ctx         context.Context
+	pkgName     string
+	root        cue.Value
+	schema      ir.Schema
+	rootNames   map[string]struct{}
+	depth       int
+	forceClosed bool
 }
 
 func newLowerer(ctx context.Context, pkgName, cueVersion string) *lowerer {
@@ -253,12 +254,7 @@ func (l *lowerer) lowerValue(pathID string, v cue.Value, mode collapseMode) (low
 
 	if err := v.Err(); err != nil {
 		if v.Validate(cue.Concrete(false)) == nil && canLowerAsStruct(v) {
-			l.schema.Diagnostics = append(l.schema.Diagnostics, ir.DiagnosticEntry{
-				Code:     "kyu.go.unsupported_constraint",
-				Severity: ir.SeverityWarning,
-				Message:  fmt.Sprintf("unresolved struct comprehension is not represented in IR: %v", err),
-				Span:     spanFromPos(v.Pos()),
-			})
+			l.warnUnresolvedComprehension(v, err)
 			lowered, structErr := l.lowerStruct(pathID, v)
 			if structErr == nil && lowered.defaultLiteral == nil {
 				lowered.defaultLiteral = attachedDefault
@@ -389,6 +385,15 @@ func (l *lowerer) warnUnsupportedConstraint(term cue.Value) {
 		Severity: ir.SeverityWarning,
 		Message:  fmt.Sprintf("constraint %v is not represented in IR", term),
 		Span:     spanFromPos(term.Pos()),
+	})
+}
+
+func (l *lowerer) warnUnresolvedComprehension(v cue.Value, err error) {
+	l.schema.Diagnostics = append(l.schema.Diagnostics, ir.DiagnosticEntry{
+		Code:     "kyu.go.unsupported_constraint",
+		Severity: ir.SeverityWarning,
+		Message:  fmt.Sprintf("unresolved struct comprehension is not represented in IR: %v", err),
+		Span:     spanFromPos(v.Pos()),
 	})
 }
 
@@ -984,7 +989,7 @@ func (l *lowerer) lowerDisjunction(pathID string, whole cue.Value, rawArgs []cue
 
 func (l *lowerer) lowerStruct(pathID string, v cue.Value) (loweredValue, error) {
 	openness := ir.OpennessOpen
-	if v.IsClosed() {
+	if v.IsClosed() || l.forceClosed {
 		openness = ir.OpennessClosed
 	}
 

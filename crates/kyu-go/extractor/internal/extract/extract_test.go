@@ -1344,6 +1344,14 @@ func TestDispatchBoundsAndErrors(t *testing.T) {
 					#Bad: { a?: int } & struct.MinFields(2)
 				`),
 			},
+			{
+				name: "every disjunction arm exceeds max",
+				src: heredoc.Doc(`
+					package conflict
+					import "struct"
+					#Bad: ({ a: 1, b: 2 } | { c: 1, d: 2 }) & struct.MaxFields(1)
+				`),
+			},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -1362,7 +1370,9 @@ func TestDispatchBoundsAndErrors(t *testing.T) {
 			import "struct"
 
 			#ClosedMin: { a?: int, b?: string } & struct.MinFields(1)
+			#NestedClosed: { inner: { leaf: int } } & struct.MinFields(1)
 			#UnionMin: ({ a!: int } | { b!: string }) & struct.MinFields(1)
+			distUnion: ({ a!: int } | { b!: string }) & { c: int } & struct.MinFields(1)
 		`)
 		schema, err := extract.Source(t.Context(), "struct_conj_edge.cue", src)
 		if err != nil {
@@ -1384,13 +1394,70 @@ func TestDispatchBoundsAndErrors(t *testing.T) {
 			t.Fatalf("#ClosedMin inner openness = %q, want %q", closedInner.Openness, ir.OpennessClosed)
 		}
 
-		unionMin, ok := schema.Definitions["rules.#UnionMin"].Shape.(ir.ConstrainedShape)
+		nestedClosed, ok := schema.Definitions["rules.#NestedClosed"].Shape.(ir.ConstrainedShape)
 		if !ok {
-			t.Fatalf("#UnionMin shape = %T, want ir.ConstrainedShape", schema.Definitions["rules.#UnionMin"].Shape)
+			t.Fatalf("#NestedClosed shape = %T, want ir.ConstrainedShape", schema.Definitions["rules.#NestedClosed"].Shape)
 		}
-		disj, ok := schema.Definitions[unionMin.Inner].Shape.(ir.DisjunctionShape)
-		if !ok || len(disj.Branches) != 2 {
-			t.Fatalf("#UnionMin inner = %#v, want 2-branch DisjunctionShape", schema.Definitions[unionMin.Inner].Shape)
+		nestedOuter, ok := schema.Definitions[nestedClosed.Inner].Shape.(ir.StructShape)
+		if !ok || len(nestedOuter.Fields) != 1 {
+			t.Fatalf("#NestedClosed inner = %#v, want 1-field StructShape", schema.Definitions[nestedClosed.Inner].Shape)
+		}
+		nestedLeaf, ok := schema.Definitions[nestedOuter.Fields[0].SchemaID].Shape.(ir.StructShape)
+		if !ok || nestedLeaf.Openness != ir.OpennessClosed {
+			t.Fatalf("#NestedClosed.inner = %#v, want closed StructShape", schema.Definitions[nestedOuter.Fields[0].SchemaID].Shape)
+		}
+
+		for _, defID := range []string{"rules.#UnionMin", "rules.distUnion"} {
+			unionMin, ok := schema.Definitions[defID].Shape.(ir.ConstrainedShape)
+			if !ok {
+				t.Fatalf("%s shape = %T, want ir.ConstrainedShape", defID, schema.Definitions[defID].Shape)
+			}
+			disj, ok := schema.Definitions[unionMin.Inner].Shape.(ir.DisjunctionShape)
+			if !ok || len(disj.Branches) != 2 {
+				t.Fatalf("%s inner = %#v, want 2-branch DisjunctionShape", defID, schema.Definitions[unionMin.Inner].Shape)
+			}
+			for _, branch := range disj.Branches {
+				arm, ok := schema.Definitions[branch.SchemaID].Shape.(ir.StructShape)
+				if !ok {
+					t.Fatalf("%s branch %s = %#v, want StructShape", defID, branch.SchemaID, schema.Definitions[branch.SchemaID].Shape)
+				}
+				if defID == "rules.#UnionMin" && arm.Openness != ir.OpennessClosed {
+					t.Fatalf("%s branch %s openness = %q, want %q", defID, branch.SchemaID, arm.Openness, ir.OpennessClosed)
+				}
+				if defID == "rules.distUnion" && len(arm.Fields) != 2 {
+					t.Fatalf("%s branch %s fields = %d, want 2 (distributed c field)", defID, branch.SchemaID, len(arm.Fields))
+				}
+			}
+		}
+	})
+
+	t.Run("closed struct with unresolved comprehension and MinFields warns instead of rejecting", func(t *testing.T) {
+		t.Parallel()
+		src := heredoc.Doc(`
+			package rules
+			import "struct"
+
+			#Guarded: {
+				on: bool
+				if on {
+					x: int
+				}
+			} & struct.MinFields(2)
+		`)
+		schema, err := extract.Source(t.Context(), "guarded_min.cue", src)
+		if err != nil {
+			t.Fatalf("Source failed: %v", err)
+		}
+		if len(schema.Diagnostics) == 0 || schema.Diagnostics[0].Code != "kyu.go.unsupported_constraint" {
+			t.Fatalf("expected unsupported_constraint warning, got %+v", schema.Diagnostics)
+		}
+		guarded, ok := schema.Definitions["rules.#Guarded"].Shape.(ir.ConstrainedShape)
+		if !ok {
+			t.Fatalf("#Guarded shape = %T, want ir.ConstrainedShape", schema.Definitions["rules.#Guarded"].Shape)
+		}
+		st, ok := schema.Definitions[guarded.Inner].Shape.(ir.StructShape)
+		if !ok || st.Openness != ir.OpennessClosed {
+			t.Fatalf("#Guarded inner = %#v, want closed StructShape", schema.Definitions[guarded.Inner].Shape)
 		}
 	})
 
