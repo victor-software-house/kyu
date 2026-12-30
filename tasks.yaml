@@ -4,7 +4,9 @@ style:
   timezone: "-03:00"
 prefix: KYU
 active: null
-queue:
+queue: []
+
+archive:
   - id: KYU-010
     title: Emit unsupported_constraint warning for multi-kind validator conjunctions
     scope: crates/kyu-go/extractor
@@ -12,13 +14,13 @@ queue:
       Conjunctions made solely of multi-kind validators such as matchN(1, [int,
       string]) & matchN(1, [string, bool]) emit kyu.go.unsupported_constraint diagnostics
       before falling back to AnyShape.
-    blocked_by: []
-    acceptance:
-      - Multi-kind validator conjunctions emit kyu.go.unsupported_constraint in go:verify tests
     links:
       - https://github.com/victor-software-house/kyu/pull/12#discussion_r5087924861
+    completed: 2026-12-30T03:31:08
+    evidence:
+      - Emit kyu.go.unsupported_constraint warnings for direct, referenced, and mixed multi-kind validator conjunctions in crates/kyu-go/extractor; verified with mise run go:verify.
+    disposition: completed
 
-archive:
   - id: KYU-008
     title: Add cue vet round-trip suite, CLI releases, and graduate 0.0.1
     scope: tests, .github/workflows, docs
